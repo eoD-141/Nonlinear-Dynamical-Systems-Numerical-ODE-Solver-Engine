@@ -1,0 +1,7 @@
+build/
+out/
+.vscode/
+.vs/
+CMakeUserPresets.json
+__pycache__/
+*.png
