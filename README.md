@@ -4,6 +4,8 @@ A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x â
 
 **Version 0.1.0** includes forward-mode automatic differentiation, three integrators (one explicit fixed-step, one explicit adaptive and one implicit), and a Lorenz / stiff Van der Pol benchmark.
 
+For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
+
 | Module | Status |
 |---|---|
 | `autodiff.hpp`: `Dual<T>` numbers and an exact Jacobian | v0.1.0 |
@@ -231,6 +233,7 @@ include/nds/   autodiff.hpp integrators.hpp linalg.hpp io.hpp systems.hpp types.
 examples/      lorenz_and_vanderpol.cpp
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
 python/        plot_v010.py
+docs/          DESIGN_RATIONALE.md
 cmake/         CompilerWarnings.cmake
 ```
 

@@ -1,0 +1,407 @@
+# Design Rationale — NDS Engine v0.1.0
+
+This document explains why the v0.1.0 engine is built the way it is. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+
+**Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
+
+**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at commit `06532b7` (v0.1.0). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
+
+---
+
+## 1. System models and governing equations
+
+### 1.1 What the "plant" is here
+
+The benchmark systems live in `include/nds/systems.hpp`. Both are autonomous and unforced:
+
+| Item | Lorenz (`nds::systems::Lorenz`) | Van der Pol (`nds::systems::VanDerPol`) |
+|---|---|---|
+| State $x$ | $(x, y, z) \in \mathbb{R}^3$, `Vec<T, 3>` | $(x_0, x_1) = (x, \dot{x}) \in \mathbb{R}^2$, `Vec<T, 2>` |
+| Input $u$ | none | none |
+| Constants | `sigma = 10.0`, `rho = 28.0`, `beta = 8.0 / 3.0` | `mu = 1.0` by default; the benchmark and stiff test use `VanDerPol{500.0}` |
+| Initial state (example) | `l0{1.0, 1.0, 1.0}`, $T = 50$ | `v0{2.0, 0.0}`, $T = 3000$ |
+| Source | Lorenz (1963) | Van der Pol equation, Strogatz §7.5 |
+
+Governing equations, exactly as written in `operator()`:
+
+$$
+\text{Lorenz:}\quad
+\dot{x} = \sigma (y - x), \qquad
+\dot{y} = x(\rho - z) - y, \qquad
+\dot{z} = x y - \beta z
+$$
+
+$$
+\text{Van der Pol:}\quad
+\dot{x}_0 = x_1, \qquad
+\dot{x}_1 = \mu (1 - x_0^2)\, x_1 - x_0
+$$
+
+Both functors are templates on the scalar type `T`. The same source is evaluated with `double` for integration and with `Dual<double>` for Jacobians (Section 3, ADR-2).
+
+**Not applicable.** There is no input vector $u$ and no output map, so the $B$, $C$, $D$ matrices of a state-space model do not exist in this code. There is no sampling period $T_s$ and no zero-order-hold discretisation ($A_d$, $B_d$).
+
+### 1.2 Linearisation: the Jacobian
+
+The only linearisation the code performs is the Jacobian $J(t, x) = \partial f / \partial x$, computed by `nds::jacobian<N>(f, t, x)` in `autodiff.hpp`. It plays the role of the matrix $A$ in $\dot{\delta x} = J\,\delta x$. The code uses it in one place: the Newton matrix of the implicit solver (Section 2.3). The tests check it against these hand-derived forms (`tests/test_autodiff.cpp`):
+
+$$
+J_{\text{Lorenz}} =
+\begin{pmatrix}
+-\sigma & \sigma & 0 \\
+\rho - z & -1 & -x \\
+y & x & -\beta
+\end{pmatrix},
+\qquad
+\operatorname{tr} J_{\text{Lorenz}} = -(\sigma + 1 + \beta) = -13.\overline{6}
+$$
+
+$$
+J_{\text{VdP}} =
+\begin{pmatrix}
+0 & 1 \\
+-2\mu x_0 x_1 - 1 & \mu (1 - x_0^2)
+\end{pmatrix}
+$$
+
+The Lorenz trace is constant, so phase-space volume contracts at the rate $e^{-13.\overline{6}\,t}$ everywhere. `Lorenz::divergence()` returns this value, and the example prints `trace J(x(T)) = -13.666666666667` at $T = 50$ as a check on the Jacobian.
+
+**Spectra that set the step size** (*derived*, NumPy `eigvals` on the matrices above):
+
+| Point | Eigenvalues of $J$ | Comment |
+|---|---|---|
+| Lorenz, origin | $-22.83,\ 11.83,\ -2.667$ | saddle |
+| Lorenz, $C_\pm = (\pm\sqrt{\beta(\rho-1)}, \pm\sqrt{\beta(\rho-1)}, \rho - 1) = (\pm 8.485, \pm 8.485, 27)$ | $-13.85,\ 0.094 \pm 10.19\,i$ | unstable spiral (complex pair with positive real part) |
+| Lorenz, along the DP45 trajectory (`lorenz_dp45.csv`, 5 485 points) | spectral radius: max 24.1, median 15.8 | |
+| VdP $\mu = 500$, initial state $(2, 0)$ | $-1499.999,\ -6.667 \times 10^{-4}$ | stiffness ratio $\approx 2.25 \times 10^{6}$ |
+| VdP $\mu = 500$, along the Crank–Nicolson trajectory (`vdp_cn.csv`, 4 528 points) | $\max_k \lvert\lambda\rvert$: max 1500.4, median 522 | |
+
+For Van der Pol the fast eigenvalue on the slow branch is roughly $\mu(1 - x_0^2)$, which is $-1500$ at $x_0 = 2$. The slow one is $O(1/\mu)$. That gap is what makes $\mu = 500$ stiff, and it is the reason the explicit solver loses (Section 1.4).
+
+### 1.3 "Discretisation": the one-step maps
+
+The code discretises time with numerical integrators, not with a ZOH model. Applied to the linear test equation $\dot{x} = \lambda x$, each one-step method becomes $x_{n+1} = R(h\lambda)\,x_n$. Applied to $\dot{x} = Jx$ it becomes $x_{n+1} = R(hJ)\,x_n$, so $R(hJ)$ plays the role of $A_d$ (stability functions: Hairer & Wanner II, ch. IV).
+
+| Integrator (`integrators.hpp`) | Stability function $R(z)$ | Real-axis stability interval |
+|---|---|---|
+| `RK4` | $1 + z + \tfrac{z^2}{2} + \tfrac{z^3}{6} + \tfrac{z^4}{24}$ | $[-2.785, 0]$ (*derived*) |
+| `DormandPrince45` (5th-order solution) | $1 + z + \tfrac{z^2}{2} + \tfrac{z^3}{6} + \tfrac{z^4}{24} + \tfrac{z^5}{120} + \tfrac{z^6}{600}$ | $[-3.307, 0]$ (*derived*) |
+| `ThetaMethod`, $\theta = 1/2$ (Crank–Nicolson) | $\dfrac{1 + z/2}{1 - z/2}$ | whole left half-plane (A-stable), $R(-\infty) = -1$ |
+| `ThetaMethod`, $\theta = 1$ (Backward Euler) | $\dfrac{1}{1 - z}$ | whole left half-plane, $R(-\infty) = 0$ (L-stable) |
+
+*How the DP45 row was derived:* I computed $R(z) = 1 + z\,b^\top (I - zA)^{-1}\mathbf{1}$ from the tableau constants `a21 … a76` in `DormandPrince45`. The polynomial coefficients $b^\top A^{k-1}\mathbf{1}$ come out as $1, 1, \tfrac12, \tfrac16, \tfrac1{24}, \tfrac1{120}, 0.0016667 = \tfrac1{600}, 0$. The interval end points come from scanning $\lvert R(x) \rvert \le 1$ for $x \in [-6, 0]$ in steps of $10^{-4}$.
+
+The general θ-method has $R(z) = \dfrac{1 + (1 - \theta) z}{1 - \theta z}$, so $R(-\infty) = -(1-\theta)/\theta$. Only $\theta = 1$ damps infinitely stiff modes completely. That is the reason `ThetaMethod` exposes both endpoints (ADR-1).
+
+### 1.4 Step-size justification against the spectra
+
+**Lorenz, `RK4(0.01)`.** Along the attractor $h\,\rho(J) \le 0.01 \times 24.1 = 0.24$ (*derived*). That is far inside RK4's stability region (real interval $[-2.785, 0]$; the imaginary-axis bound is about $\lvert y \rvert \le 2.83$, *derived* by evaluating $\lvert R(iy) \rvert$). So $h = 0.01$ is chosen for accuracy, not stability. A cross-check: with `rtol = 1e-8`, `atol = 1e-10`, the adaptive DP45 picks steps between $2.93 \times 10^{-3}$ and $1.83 \times 10^{-2}$ with a mean of $9.1 \times 10^{-3}$ (*derived* from the `h` column of `lorenz_dp45.csv`). The error controller arrives at the same order of magnitude as the fixed step.
+
+The two Lorenz trajectories still separate by more than 1 at $t = 18.37$ (printed by the example). The system is chaotic: the positive eigenvalue at the origin and the unstable spiral at $C_\pm$ amplify the $O(h^4)$ versus $O(\text{tol})$ truncation-error difference. Comparing individual trajectories beyond that time says nothing about solver quality, so the example checks an invariant instead (the constant trace of $J$).
+
+**Van der Pol $\mu = 500$, DP45.** On the slow branch the error per step is small, so step size is set by stability: $h\lvert\lambda_{\text{fast}}\rvert \lesssim 3.3$. With $\lvert\lambda_{\text{fast}}\rvert = 1500$ at $x_0 = 2$, that gives $h \lesssim 2.2 \times 10^{-3}$. The measured mean step is $3000 / 830\,932 = 3.61 \times 10^{-3}$, and $h_{\max} = 6.62 \times 10^{-2}$. These are consistent with the bound, because $\lvert\lambda_{\text{fast}}\rvert \approx \mu(x_0^2 - 1)$ shrinks as $x_0$ moves toward 1. This is a consistency check, not a proof that every step sat on the stability boundary.
+
+**Van der Pol $\mu = 500$, Crank–Nicolson.** No stability limit applies, so the step-doubling controller grows $h$ to $h_{\max} = 29.98$ on the slow manifold and shrinks it to $h_{\min} = 2.61 \times 10^{-5}$ in the relaxation jumps. The median accepted step is $9.1 \times 10^{-5}$ (*derived* from `vdp_cn.csv`). Most steps are spent in the short fast jumps: 3 521 of the 4 527 accepted steps are shorter than $10^{-3}$, while the 187 largest steps cover 90 % of the interval $[0, 3000]$ (*derived*, sorting the `h` column).
+
+---
+
+## 2. Algorithms and parameter choices
+
+**Not applicable:** LQR $Q/R$, PID $K_p, K_i, K_d, N$, observer gains, ADMM $\rho$. The tunable parameters in this code are solver tolerances and step-controller constants, listed below with their identifiers.
+
+### 2.1 Shared options (`types.hpp`, `SolverOptions`)
+
+| Identifier | Default | Role |
+|---|---|---|
+| `rtol` | `1e-6` | relative tolerance |
+| `atol` | `1e-9` | absolute tolerance |
+| `h0` | `0.0` | initial step; `0` means automatic (`initial_step`, DOPRI5 `HINIT`) for DP45, and `1e-4` for `ThetaMethod` |
+| `h_min` | `1e-14` | abort if $\lvert h \rvert$ falls below it (`success = false`) |
+| `h_max` | `+inf` | step cap |
+| `max_steps` | `50'000'000` | cap on attempted steps |
+
+Both adaptive solvers use the same weighted RMS norm (`linalg::wrms_norm`), identical to DOPRI5 (`dopri5.f`, lines 451–461, SciPy 1.11.4 source distribution):
+
+$$
+\lVert e \rVert = \sqrt{\frac{1}{N} \sum_{i=1}^{N} \left( \frac{e_i}{\texttt{atol} + \texttt{rtol} \cdot \max(\lvert x_{n,i} \rvert, \lvert x_{n+1,i} \rvert)} \right)^2 }
+$$
+
+A step is accepted when $\lVert e \rVert \le 1$. The weight per component is $\texttt{atol} + \texttt{rtol}\,\lvert x_i \rvert$: relative control where $\lvert x_i \rvert \gg \texttt{atol}/\texttt{rtol}$, absolute control near zero crossings.
+
+**Tolerances used in the repo, and what they mean:**
+
+| Where | `rtol` / `atol` | Reasoning |
+|---|---|---|
+| `lorenz_and_vanderpol.cpp`, Lorenz DP45 | `1e-8` / `1e-10` | On the attractor the median magnitudes are $\lvert x \rvert = 7.0$, $\lvert y \rvert = 5.7$, $\lvert z \rvert = 25$ (*derived* from `lorenz_dp45.csv`), so the weight is $O(10^{-7})$ and set almost entirely by `rtol`. `atol` only matters as $x$ or $y$ cross zero, where it holds the weight at $10^{-10}$ instead of letting it go to 0. |
+| Example and `test_stiff.cpp`, Van der Pol | `1e-6` / `1e-6` | The weight is $10^{-6}(1 + \lvert x_i \rvert)$. Mixed control: with $\lvert x_0 \rvert \le 2$, the weight never falls below $10^{-6}$ as $x_0$ and $x_1$ pass through zero, which keeps the step-doubling controller from chasing pure relative accuracy on a crossing. |
+| `test_convergence.cpp`, θ-method order test | `1e-13` / `1e-13` | Only used by the Newton stopping test (fixed-step run). This makes the Newton iteration error negligible so the measured error is the method's truncation error (code comment: "tight Newton so solver error dominates"). |
+| `test_convergence.cpp`, DP45 tolerance sweep | `rtol = atol =` `1e-4 … 1e-10` | Checks tolerance proportionality (Section 4.4). |
+
+### 2.2 Dormand–Prince 5(4) (`DormandPrince45`)
+
+7-stage explicit pair of Dormand & Prince (1980), propagating the 5th-order solution (local extrapolation):
+
+$$
+k_1 = f(t_n, x_n),\quad
+k_i = f\Big(t_n + c_i h,\; x_n + h \sum_{j<i} a_{ij} k_j\Big),\ i = 2..6,\quad
+x_{n+1} = x_n + h \sum_{j} a_{7j} k_j,\quad
+k_7 = f(t_n + h, x_{n+1})
+$$
+
+$$
+\text{err} = h \left( e_1 k_1 + e_3 k_3 + e_4 k_4 + e_5 k_5 + e_6 k_6 + e_7 k_7 \right),\qquad e = b - \hat{b}
+$$
+
+with `e1 = 71/57600`, `e3 = -71/16695`, `e4 = 71/1920`, `e5 = -17253/339200`, `e6 = 22/525`, `e7 = -1/40`. Row 7 of $A$ equals $b$ (*derived*: $\sum b = \sum \hat{b} = 1$), so $k_7$ is the derivative at the new point and becomes $k_1$ of the next step (FSAL). An attempted step therefore costs 6 evaluations of $f$.
+
+**PI step-size controller.** This is the Lund-stabilised controller of Gustafsson, Lundh & Söderlind (1988), in the form used by DOPRI5:
+
+$$
+\text{fac} = \frac{\lVert \text{err}_n \rVert^{\,0.2 - 0.75\beta}}{\lVert \text{err}_{n-1} \rVert^{\,\beta}},\qquad
+h_{\text{new}} = \frac{h}{\operatorname{clamp}\!\big(\text{fac} / \texttt{safe},\; 1/\texttt{fac2},\; 1/\texttt{fac1}\big)}
+$$
+
+| Identifier (`DP45Params`) | Value | Matching line in `dopri5.f` (SciPy 1.11.4 sdist) | Meaning |
+|---|---|---|---|
+| `safe` | `0.9` | `SAFE=0.9D0` (l. 265) | safety factor: the new step is predicted somewhat below the optimum, which lowers the rejection rate |
+| `beta` | `0.04` | `BETA=0.04D0` (l. 287) | PI term. The code comment says "DOPRI5 needs a larger BETA than Higham & Hall", and values up to 0.1 make control "more stable" (l. 124–130) |
+| `expo1` | `0.2 - 0.75*beta` = 0.17 | `EXPO1=0.2D0-BETA*0.75D0` (l. 381) | integral exponent: $1/5$ for an error estimate that is $O(h^5)$, reduced by $0.75\beta$ to make room for the $\beta$ term |
+| `fac1` | `0.2` | `FAC1=0.2D0` (l. 276) | $h_{\text{new}}/h \ge 0.2$ (shrink at most ×5) |
+| `fac2` | `10.0` | `FAC2=10.D0` (l. 281) | $h_{\text{new}}/h \le 10$ |
+| `facold` initial | `1e-4` | `FACOLD=1.D-4` (l. 380) | stored $\max(\lVert e \rVert, 10^{-4})$ after each accepted step (l. 471) |
+
+Rejection rule: $h_{\text{new}} = h / \min(1/\texttt{fac1},\ \lVert e \rVert^{\text{expo1}}/\texttt{safe})$ (l. 529). After a rejection, the next accepted step may not grow $h$ (l. 525, `if (reject) hnew = dir * min(|hnew|, |h|)`). Rejections before the first accepted step are not counted (l. 531, `if (s.accepted >= 1) ++s.rejected`). The last step uses DOPRI5's look-ahead `t + 1.01*h > t1` (l. 412, `detail::clamp_last`), which avoids leaving a sliver of a step at the end.
+
+**Why PI, not plain I control.** The README cites the Gustafsson–Lundh–Söderlind result. The measurable effect in this repo: at `rtol = 1e-8` on Lorenz, DP45 rejects 35 of 5 518 attempted steps (0.63 %). On Van der Pol $\mu = 500$, where the explicit solver runs at its stability limit, it rejects 141 of 831 075 (0.017 %). I have not run the same problems with `beta = 0` for comparison, so I cannot say from this repo how much of that is due to the PI term.
+
+**Initial step** (`initial_step`) follows DOPRI5's `HINIT` with order 5 line by line (`dopri5.f`, l. 560–620): $h_0 = 0.01\,\lVert x_0 \rVert / \lVert f_0 \rVert$, one explicit Euler step to estimate $\lVert x'' \rVert$, then $h_1 = (0.01 / \max(\lVert f_0 \rVert, \lVert x'' \rVert))^{1/5}$ and $h = \min(100 h_0, h_1, h_{\max})$.
+
+### 2.3 Implicit θ-method with damped Newton (`ThetaMethod`)
+
+$$
+x_{n+1} = x_n + h\left[(1 - \theta)\, f(t_n, x_n) + \theta\, f(t_{n+1}, x_{n+1})\right],\qquad \theta \in [\tfrac12, 1]
+$$
+
+`check()` rejects $\theta$ outside $[1/2, 1]$. For $\theta < 1/2$ the method is not A-stable, since $\lvert R(-\infty) \rvert = (1-\theta)/\theta > 1$ (Section 1.3). `order()` returns 2 for $\theta = 1/2$ and 1 otherwise.
+
+Each step solves $G(y) = y - x_n - h(1-\theta) f_n - h\theta f(t_{n+1}, y) = 0$:
+
+$$
+\big(I - h\theta\, J(t_{n+1}, y_k)\big)\, \Delta_k = -G(y_k),\qquad
+y_{k+1} = y_k + \lambda_k \Delta_k
+$$
+
+- Predictor: explicit Euler, $y_0 = x_n + h f_n$.
+- $J$ is the exact dual-number Jacobian, recomputed at every iteration (full Newton, ADR-3). $M$ is factored by `linalg::lu_factor` (partial pivoting, Golub & Van Loan ch. 3).
+- Line search: $\lambda \in \{1, \tfrac12, \tfrac14, \dots\}$ until $\lVert G(y_k + \lambda\Delta_k) \rVert_2 \le (1 - \alpha\lambda)\lVert G(y_k) \rVert_2$ and the norm is finite. This is the Armijo rule for nonlinear equations (Kelley 2003, §1.6 "Global convergence and the Armijo rule").
+- Stop when the tolerance-scaled correction $\lVert \lambda\Delta_k \rVert_{\text{wrms}} \le \kappa$, or when $\lVert \lambda\Delta_k \rVert_2 \le 64\,\varepsilon_{\text{mach}}(1 + \lVert y \rVert_2)$ (rounding floor).
+
+| Identifier (`NewtonParams`) | Value | Reasoning |
+|---|---|---|
+| `kappa` | `1e-2` | The Newton correction is measured in the same weighted norm as the local error, so $\kappa = 10^{-2}$ means the iteration error is at most 1 % of the error the step controller allows. For comparison, SciPy's `Radau` uses `newton_tol = max(10*EPS/rtol, min(0.03, rtol**0.5))` (`scipy/integrate/_ivp/radau.py`, l. 315, SciPy 1.11.4), which is $10^{-3}$ at `rtol = 1e-6`. The value 0.01 is this project's choice, not copied from a reference. |
+| `armijo` | `1e-4` | The sufficient-decrease constant. Nocedal & Wright (2006, §3.1) recommend $c_1 = 10^{-4}$ for the Armijo condition. |
+| `max_iter` | `12` | With an exact Jacobian, Newton converges quadratically near the root. The measured mean is 2.08 iterations per solve for Crank–Nicolson and 2.00 for Backward Euler on Van der Pol (*derived*: `newton_iters / (3 × steps)` = 29 871 / 14 364 and 363 226 / 181 623, valid because `newton_failures = 0` in both runs). 12 is a generous ceiling. |
+| `max_backtrack` | `10` | The smallest damping is $\lambda = 2^{-9} \approx 1.95 \times 10^{-3}$. |
+
+**Step-doubling controller** (adaptive constructor, `ThetaStepParams`). One step of $h$ and two of $h/2$ give $y_h$ and $y_{h/2}$. By Richardson extrapolation the local error of $y_{h/2}$ is $\approx (y_{h/2} - y_h)/(2^p - 1)$ (Hairer, Nørsett & Wanner I, ch. II). The solver keeps $y_{h/2}$ and sets
+
+$$
+h_{\text{new}} = h \cdot \operatorname{clamp}\!\left(0.9\,\lVert e \rVert^{-1/(p+1)},\ 0.2,\ 5\right)
+$$
+
+| Identifier | Value | Reasoning |
+|---|---|---|
+| `safe` | `0.9` | same role as in DP45 |
+| `fac1` | `0.2` | shrink at most ×5 |
+| `fac2` | `5.0` | grow at most ×5. This is a conservative project choice, not taken from a reference. The benchmark shows it does not limit throughput on the slow manifold: $h$ still reaches 29.98. |
+| Newton failure | `h *= 0.25` | the step is retried at a quarter of its size and counted as rejected |
+| exponent | $-1/(p+1)$ | local error is $O(h^{p+1})$ with $p$ = `order()` |
+
+---
+
+## 3. Architectural Decision Records
+
+### ADR-1: θ-method (Crank–Nicolson + Backward Euler) for stiff problems
+
+**Context.** Van der Pol at $\mu = 500$ has a stiffness ratio of about $2.25 \times 10^6$ (Section 1.2). DP45's real stability interval is $[-3.307, 0]$, so on the slow branch it is capped by stability, not accuracy.
+
+**Alternatives considered.**
+1. Explicit only (RK4 / DP45). This is simple, but the benchmark shows DP45 needs 830 932 accepted steps and 4 986 452 f-evaluations.
+2. Crank–Nicolson only: order 2 and A-stable, but $R(-\infty) = -1$, so infinitely stiff modes are not damped. They flip sign each step.
+3. Higher-order stiff solvers (Radau IIA, BDF, Rosenbrock; Hairer & Wanner II). They are stronger, but each needs much more code (stage systems, order-variable control). That is beyond a v0.1.0.
+4. **Chosen:** one θ-method with a shared Newton core. $\theta = 1/2$ gives Crank–Nicolson, $\theta = 1$ gives Backward Euler (L-stable). The cost is one constructor argument.
+
+**Decision and trade-off.** At `rtol = atol = 1e-6`, $T = 3000$ (`lorenz_and_vanderpol`):
+
+| Solver | Accepted | Rejected | f evals | Newton iters | $h_{\min}$ | $h_{\max}$ |
+|---|---|---|---|---|---|---|
+| Crank–Nicolson | 4 527 | 261 | 59 335 | 29 871 | 2.61e-05 | 29.98 |
+| Backward Euler | 60 540 | 1 | 1 003 771 | 363 226 | 1.51e-06 | 3.04 |
+| DP45 | 830 932 | 141 | 4 986 452 | – | 1.62e-04 | 6.62e-02 |
+
+Crank–Nicolson takes 184× fewer accepted steps than DP45 (830 932 / 4 527). Backward Euler is L-stable but only first order, so it needs 13.4× more steps than Crank–Nicolson at the same tolerance. The price of Crank–Nicolson's non-L-stability is visible in the linear stiff test: with $h\lambda = -50$, $R_{\text{CN}}(-50) = -24/26 = -0.923$, so local errors in the stiff mode decay by only 7.7 % per step while alternating sign. Backward Euler gives $R_{\text{BE}}(-50) = 1/51 = 0.0196$ (*derived* from the formulas in Section 1.3). Both stay within the test's `5e-3` bound, and both are available so the user can pick.
+
+Step doubling costs 3 implicit solves per attempted step (one of size $h$, two of $h/2$). I chose it over an embedded error estimator because it needs no second set of weights and works unchanged for any $\theta$.
+
+### ADR-2: Dual-number forward-mode AD instead of finite differences
+
+**Context.** Newton needs $J = \partial f/\partial x$ at every iteration. Van der Pol entries reach $\mu(1 - x_0^2) = -1500$ while others are $O(1)$.
+
+**Alternatives considered.**
+1. Hand-written Jacobians per system. Exact, but every new system needs a second function that has to be kept consistent with the first.
+2. Central differences. The error is $O(\delta^2)$ truncation plus $O(\varepsilon/\delta)$ rounding; the best compromise is $\delta \approx \varepsilon^{1/3}$.
+3. **Chosen:** `Dual<T>` with $\varepsilon^2 = 0$, so $\varphi(a + b\varepsilon) = \varphi(a) + \varphi'(a)\, b\,\varepsilon$. Column $j$ of $J$ is one evaluation of `f` at $x + e_j\varepsilon$ (Griewank & Walther 2008, forward mode).
+
+**Decision and trade-off.** Exact to rounding. `test_autodiff.cpp` checks the Lorenz, Van der Pol and a sin/exp/pow map to within `1e-14` (relative or absolute). For the same sin/exp/pow map at $(0.9, 0.4)$, central differences give a best maximum relative error of $2.0 \times 10^{-11}$ at $\delta = \varepsilon^{1/3} = 6.06 \times 10^{-6}$, and $2.0 \times 10^{-7}$ at $\delta = 10^{-9}$ (*derived*, NumPy, same function). There is no step size to tune.
+
+The costs:
+- `jacobian<N>` does $N$ sweeps of `f` with `Dual<double>`, each carrying a value and one tangent, so every operation also updates the tangent. I have not benchmarked the cost ratio against a `double` call.
+- Systems must be templates on `T`. The `DifferentiableOdeRhs` concept enforces this at compile time, so a non-template right-hand side fails to compile rather than silently falling back to something else.
+- `operator<` and `operator>` compare value parts only, and `abs` returns derivative $+d$ at 0, where the true derivative is undefined. Branches inside `f` therefore take the branch of the value, which gives the derivative of the active branch.
+
+For larger $N$, reverse mode or vector-mode duals would be cheaper. With $N \le 3$ in v0.1.0, $N$ forward sweeps cost almost nothing.
+
+### ADR-3: Full Newton with Armijo backtracking instead of simplified Newton
+
+**Context.** The architecture plan listed a simplified-Newton option (reuse $J$ and its LU across iterations). Van der Pol's relaxation jumps change $J$ by orders of magnitude within a few steps.
+
+**Alternatives considered.**
+1. Simplified Newton (one $J$ and LU per step or per several steps). This is cheaper per iteration for large $N$, but converges only linearly, and needs convergence-rate monitoring to decide when to refactor (Hairer & Wanner II, ch. IV).
+2. Undamped full Newton. Quadratic convergence near the root, but it can diverge from the explicit Euler predictor when $h$ is large.
+3. **Chosen:** full Newton (new $J$ and LU every iteration) with Armijo step halving on $\lVert G \rVert_2$, plus non-finite and singular-matrix checks.
+
+**Decision and trade-off.** For $N = 2, 3$, a dense LU is $O(N^3/3)$ flops, a handful of operations, so refactoring every iteration is cheap, and the iteration count stays at about 2 per solve (Section 2.3). Simplified Newton is the better choice once $N$ grows. It is not implemented in v0.1.0.
+
+Failure handling: a singular LU or a non-finite residual exits the loop, `step()` returns `false`, `newton_failures` is incremented, and the adaptive driver retries with $h/4$. In the benchmark runs `newton_failures = 0`, so this path was not exercised there.
+
+### ADR-4: DP45 with FSAL, local extrapolation and the DOPRI5 controller
+
+**Context.** The explicit adaptive solver is the default for non-stiff problems such as Lorenz.
+
+**Alternatives considered.**
+1. RK4 with step doubling: 11 f-evaluations per step (4 + 2 × 4 − 1 shared) and only a 4th-order solution.
+2. Fehlberg 4(5): propagates the 4th-order result.
+3. **Chosen:** Dormand–Prince 5(4) with the constants checked line by line against `dopri5.f` (Section 2.2).
+
+**Decision and trade-off.** FSAL makes an attempted step cost 6 evaluations, not 7. The test `Dormand-Prince adaptive error tracks the tolerance` asserts `f_evals == 2 + 6 * steps` exactly. The benchmark output satisfies it too: $2 + 6 \times 5518 = 33\,110$ for Lorenz and $2 + 6 \times 831\,075 = 4\,986\,452$ for Van der Pol (`summary.csv`, `steps` column). Propagating the 5th-order solution gives measured order 5.16 / 5.09 / 4.92 at fixed $h$ (Section 4.3). The error estimate is then strictly for the embedded 4th-order solution, so it is pessimistic for the solution actually kept. This is the standard trade-off of local extrapolation (Hairer, Nørsett & Wanner I, ch. II).
+
+Not included: dense output (`CONTD5` in `dopri5.f`) and DOPRI5's stiffness detection (`NSTIFF`). Because of the missing dense output, the Lorenz divergence check in the example calls `integrate` once per 0.01 interval instead of interpolating.
+
+### ADR-5: Compile-time state size, header-only templates, no heap in the step loops
+
+**Context.** Every v0.1.0 system has small, fixed $N$, and the inner loop is the per-stage `f` call.
+
+**Alternatives considered.**
+1. `std::vector<double>` state with a virtual `ODESolver` base. Runtime $N$ and runtime solver choice, at the cost of a heap allocation per temporary and a virtual call per step.
+2. **Chosen:** `State<N> = std::array<double, N>`, `Matrix<N> = std::array<std::array<double, N>, N>`. Solvers are plain classes constrained by the concepts `OdeRhs<F, N>` and `DifferentiableOdeRhs<F, N>`, so `f` can be inlined. The library is an `INTERFACE` CMake target (`add_library(nds INTERFACE)`).
+
+**Decision and trade-off.** All stage vectors (`k1 … k7`, `y`, `err`, `G`, `M`, the LU) are stack arrays, so `step()` and `integrate()` allocate nothing on the heap. The only heap and I/O is the `std::ofstream` in `io::TrajectoryWriter` and `io::SummaryWriter`, outside the solver.
+
+Cost per step:
+
+| Solver | f evals / step | Extra work / step |
+|---|---|---|
+| `RK4` | 4 | – |
+| `DormandPrince45` | 6 (FSAL) | – |
+| `ThetaMethod` (adaptive) | 3 solves × (1 + per iteration: 1 + backtracks) | 3 solves × iterations × ($N$ dual sweeps + $O(N^3)$ LU) |
+
+The cost of this choice: $N$ must be a compile-time constant, each new $N$ instantiates new code, and a large $N$ would put large arrays on the stack. A type-erased wrapper is the planned route for runtime selection (for Python bindings later).
+
+---
+
+## 4. Edge cases and verification
+
+All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`). Result at `06532b7`: *All tests passed (83 assertions in 12 test cases)*.
+
+### 4.1 Stiffness instability (explicit solver blow-up or crawl)
+
+- **Failure mode:** an explicit method with $h\lvert\lambda\rvert$ outside its stability interval diverges, or the controller has to shrink $h$ to the stability limit.
+- **Resolution:** implicit `ThetaMethod` (ADR-1).
+- **Verified by:** `test_stiff.cpp`
+  - `Linear stiff problem: implicit methods are stable at large h`: $\dot{y} = -1000(y - \cos t) - \sin t$ with fixed $h = 0.05$ ($h\lambda = -50$, 15× outside DP45's interval). Both $\theta = 1/2$ and $\theta = 1$ stay within `5e-3` of $\cos 5$.
+  - `Van der Pol mu = 500: implicit solvers vs DP45` ($T = 1000$): Crank–Nicolson 1 311 accepted, Backward Euler 17 385, DP45 290 332. The test asserts `s_dp.accepted > 10 * s_cn.accepted` (measured ratio 221) and agreement of $x_0(T)$ within 0.05 (1.70691 vs 1.70711).
+
+### 4.2 Non-L-stability of Crank–Nicolson
+
+- **Failure mode:** $R(-\infty) = -1$, so stiff error components alternate in sign and decay slowly ($R(-50) = -0.923$).
+- **Resolution:** Backward Euler ($\theta = 1$) is exposed through `BackwardEulerNewton` for problems where that matters.
+- **Verified by:** the linear stiff test above passes for both. I have not added a test that isolates the oscillation itself. That would be a useful addition.
+
+### 4.3 Order of accuracy, and the rounding floor
+
+`test_convergence.cpp` measures $p = \log_2(e(h)/e(h/2))$:
+
+| Test | Problem | Measured orders | Bound asserted |
+|---|---|---|---|
+| `RK4 is 4th order` | $\ddot{x} = -x$, $T = 10$, $h = 0.2 \dots 0.0125$ | 3.9996, 3.9999, 4.0000, 4.0000 | $4 \pm 0.1$ |
+| `Dormand-Prince 5th-order solution is 5th order at fixed step` | $\dot{y} = y\cos t$, $T = 2$, $h = 0.1 \dots 0.0125$ | 5.160, 5.087, 4.924 | $5 \pm 0.2$ |
+| `Crank-Nicolson is 2nd order and Backward Euler 1st order` | same, $h = 0.1 \dots 0.00625$ | CN: 2.000 ×4; BE: 1.003, 1.001, 1.000, 1.000 | $2 \pm 0.1$, $1 \pm 0.1$ |
+
+Two edge cases are handled in the test design:
+- **Pre-asymptotic range.** The DP45 test starts at $h_0 = 0.1$ because at $h = 0.2$ the observed order is still about 5.3 (code comment).
+- **Rounding floor.** The last DP45 ratio (4.924) is measured at an error of $7.86 \times 10^{-14}$, where rounding starts to contribute, which is why the bound is $\pm 0.2$ rather than $\pm 0.1$.
+
+### 4.4 Tolerance proportionality and work accounting
+
+`Dormand-Prince adaptive error tracks the tolerance` ($\ddot{x} = -x$, $T = 20$):
+
+| tol | steps (accepted = attempted here) | f evals | global error |
+|---|---|---|---|
+| 1e-4 | 33 | 200 | 7.65e-04 |
+| 1e-6 | 80 | 482 | 6.48e-06 |
+| 1e-8 | 198 | 1190 | 6.21e-08 |
+| 1e-10 | 496 | 2978 | 6.15e-10 |
+
+The global error falls by about 100× per 100× in tolerance. The test asserts that the error decreases monotonically, that it stays below `1000 * tol`, and the exact FSAL count `f_evals == 2 + 6 * steps`. Steps grow by about $100^{1/5} = 2.51$ per 100× tighter tolerance, consistent with a 5th-order method (33 → 80 → 198 → 496, ratios 2.42, 2.48, 2.51).
+
+### 4.5 Newton divergence and non-finite values
+
+- **Failure modes:** an overshooting Newton step from a poor predictor; `NaN`/`Inf` from evaluating `f` far from the solution; a singular Newton matrix.
+- **Resolution:** Armijo backtracking (`armijo`, `max_backtrack`); `std::isfinite` checks on the trial residual and after each update; `lu.singular` check (exact zero pivot after partial pivoting); a step that fails Newton is retried at $h/4$ and counted in `rejected` and `newton_failures`.
+- **Verified by:** `LU solves a pivoting-required system` (zero leading pivot, `test_autodiff.cpp`). The Van der Pol runs complete with `newton_failures = 0`. No test yet forces a Newton failure, so the $h/4$ retry path is covered by code review only.
+
+### 4.6 Landing exactly on $t_1$, and time accumulation
+
+- Fixed-step drivers compute $n = \lceil \lvert t_1 - t_0 \rvert / h - 10^{-12} \rceil$ and use $h = (t_1 - t_0)/n$. The $-10^{-12}$ prevents an extra tiny step when $(t_1 - t_0)/h$ is an integer up to rounding.
+- Time is computed as `t0 + (k+1)*h`, and set exactly to `t1` on the last step, so it does not accumulate $n$ rounding errors.
+- Adaptive drivers use the 1.01 look-ahead (`detail::clamp_last`) and set `t = t1` on the last step.
+
+### 4.7 Known unguarded case
+
+`wrms_norm` divides by `atol + rtol * max(|y_i|, |z_i|)`. With `atol = 0` and a component that is exactly 0 at both ends, that denominator is 0. The default `atol = 1e-9` and all uses in the repo are positive. This is not guarded in v0.1.0.
+
+### 4.8 Floating-point reproducibility
+
+`cmake/CompilerWarnings.cmake` builds with `/fp:precise` on MSVC. The comment there gives the reason: "/fp:precise keeps convergence-order tests reproducible (no /fp:fast)". On GCC and Clang the flags are `-O3` without `-ffast-math`. The order tests compare errors down to about $10^{-13}$ (Section 4.3), so they depend on floating-point operations not being reordered by the compiler.
+
+### 4.9 Physical sanity checks in the example
+
+`examples/lorenz_and_vanderpol.cpp` prints:
+- `trace J(x(T)) = -13.666666666667` against $-(\sigma + 1 + \beta)$ (Jacobian and model consistency).
+- The RK4/DP45 Lorenz separation time, 18.37 (expected chaotic divergence, not a defect).
+
+From the CSV output (*derived*, same NumPy script): downward zero crossings of $x_0$ in `vdp_cn.csv` are at $t = 403.67, 1211.30, 2018.93, 2826.57$, so the period is 807.63 (three consecutive differences agree to $6 \times 10^{-4}$). The leading-order relaxation-oscillation estimate $(3 - 2\ln 2)\mu$ gives 806.85 (Strogatz §7.5). The 0.1 % gap is consistent with the estimate being leading-order only.
+
+`python/plot_v010.py out` produces `lorenz_attractor.png` (both Lorenz runs) and `vanderpol.png` (time series, phase portrait, accepted step size $h$ over time for Crank–Nicolson and Backward Euler). The PNGs are not committed (`.gitignore` has `*.png`). Regenerate them with the commands in the README.
+
+---
+
+## References
+
+Primary sources checked for this document:
+- E. Hairer, G. Wanner, `dopri5.f` (Fortran reference code), as shipped in the SciPy 1.11.4 source distribution, `scipy/integrate/dop/dopri5.f`. Line numbers above refer to that file.
+- SciPy 1.11.4, `scipy/integrate/_ivp/radau.py`, line 315 (`newton_tol`).
+- J. Nocedal, S. J. Wright, *Numerical Optimization*, 2nd ed., Springer, 2006, §3.1 ($c_1 = 10^{-4}$).
+
+Cited as in the repository README. I did not re-open these for this document, so section numbers are as given there:
+- J. R. Dormand, P. J. Prince, "A family of embedded Runge-Kutta formulae," *J. Comput. Appl. Math.* 6(1), 19–26, 1980.
+- E. Hairer, S. P. Nørsett, G. Wanner, *Solving Ordinary Differential Equations I: Nonstiff Problems*, 2nd ed., Springer, 1993.
+- E. Hairer, G. Wanner, *Solving Ordinary Differential Equations II: Stiff and Differential-Algebraic Problems*, 2nd ed., Springer, 1996.
+- K. Gustafsson, M. Lundh, G. Söderlind, "A PI stepsize control for the numerical solution of ordinary differential equations," *BIT* 28, 1988. doi:10.1007/BF01934091
+- A. Griewank, A. Walther, *Evaluating Derivatives*, 2nd ed., SIAM, 2008.
+- G. H. Golub, C. F. Van Loan, *Matrix Computations*, ch. 3 (cited in `linalg.hpp`).
+- E. N. Lorenz, "Deterministic nonperiodic flow," *J. Atmos. Sci.* 20, 130–141, 1963.
+- S. H. Strogatz, *Nonlinear Dynamics and Chaos*, 2nd ed., Westview Press, 2015.
+
+Added here, title confirmed but text not re-read:
+- C. T. Kelley, *Solving Nonlinear Equations with Newton's Method*, SIAM, 2003, §1.6 "Global convergence and the Armijo rule".
