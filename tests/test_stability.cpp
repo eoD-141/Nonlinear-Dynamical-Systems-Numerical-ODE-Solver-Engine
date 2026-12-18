@@ -97,6 +97,16 @@ TEST_CASE("Double pendulum equilibria", "[stability][double_pendulum]") {
     REQUIRE(down.point.converged);
     REQUIRE(down.stability.type == EquilibriumType::NonHyperbolic);
     REQUIRE(down.stability.n_center == 4);
+    // m = l = 1: linearization M0 theta'' = -K theta with M0 = [[2, 1], [1, 1]], K = diag(2g, g) gives
+    // det(K - w^2 M0) = w^4 - 4 g w^2 + 2 g^2 = 0, i.e. w^2 = g (2 -+ sqrt 2) (hand derivation).
+    const double w_lo = std::sqrt(dp.g * (2.0 - std::sqrt(2.0))), w_hi = std::sqrt(dp.g * (2.0 + std::sqrt(2.0)));
+    std::size_t n_lo = 0, n_hi = 0;
+    for (const auto& l : down.stability.eig.values) {
+        if (std::abs(std::abs(l.imag()) - w_lo) < 1e-12) ++n_lo;
+        if (std::abs(std::abs(l.imag()) - w_hi) < 1e-12) ++n_hi;
+    }
+    REQUIRE(n_lo == 2);
+    REQUIRE(n_hi == 2);
     // both rods up: two real pairs +-lambda -> saddle with a 2-D unstable subspace
     const auto up = nds::analyze<4>(dp, nds::State<4>{pi - 0.05, pi + 0.05, 0.0, 0.0});
     REQUIRE(up.point.converged);
