@@ -74,13 +74,13 @@ TEST_CASE("Forest-Ruth coefficients", "[symplectic][fr4]") {
 
 TEST_CASE("Gauss-Legendre tableaux satisfy order and symplecticity conditions", "[symplectic][gauss]") {
     using G = nds::GaussTableau<2>;
-    for (int i = 0; i < 2; ++i) REQUIRE_THAT(G::A[i][0] + G::A[i][1], WithinAbs(G::c[i], 1e-16));  // row sums
+    for (std::size_t i = 0; i < 2; ++i) REQUIRE_THAT(G::A[i][0] + G::A[i][1], WithinAbs(G::c[i], 1e-16));  // row sums
     // quadrature order 4: sum b_i c_i^k = 1/(k+1), k = 0..3
     for (int k = 0; k < 4; ++k)
         REQUIRE_THAT(G::b[0] * std::pow(G::c[0], k) + G::b[1] * std::pow(G::c[1], k), WithinAbs(1.0 / (k + 1), 1e-15));
     // symplecticity: b_i a_ij + b_j a_ji - b_i b_j = 0
-    for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 2; ++j)
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 2; ++j)
             REQUIRE_THAT(G::b[i] * G::A[i][j] + G::b[j] * G::A[j][i] - G::b[i] * G::b[j], WithinAbs(0.0, 1e-16));
     using M = nds::GaussTableau<1>;
     REQUIRE(2.0 * M::b[0] * M::A[0][0] - M::b[0] * M::b[0] == 0.0);

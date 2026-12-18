@@ -37,6 +37,14 @@ if(NDS_BUILD_EXAMPLES)
   add_executable(lorenz_and_vanderpol examples/lorenz_and_vanderpol.cpp)
   target_link_libraries(lorenz_and_vanderpol PRIVATE nds::nds)
   nds_set_project_options(lorenz_and_vanderpol)
+
+  add_executable(energy_drift examples/energy_drift.cpp)
+  target_link_libraries(energy_drift PRIVATE nds::nds)
+  nds_set_project_options(energy_drift)
+
+  add_executable(stability_demo examples/stability_demo.cpp)
+  target_link_libraries(stability_demo PRIVATE nds::nds)
+  nds_set_project_options(stability_demo)
 endif()
 
 # ---- tests ---------------------------------------------------------------
