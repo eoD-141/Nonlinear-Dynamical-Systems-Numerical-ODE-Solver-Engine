@@ -420,6 +420,63 @@ A non-hyperbolic point that also has an eigenvalue with $\mathrm{Re}\,\lambda > 
 
 ---
 
+## 6. v0.3.0 additions: model language, runtime dispatch and NDS Studio
+
+These follow decisions G1–G8 of the approved plan `plans/gui-equation-studio-plan.md`.
+
+### ADR-11: Own parser and tape instead of ExprTk / muParser / TinyExpr
+The implicit solvers and the stability analysis need an exact Jacobian, which this library gets by running the right-hand side with `Dual<double>`. A typed-in model therefore has to be evaluated with both `double` and `Dual<double>`. The model is parsed by a Pratt parser (Pratt, POPL 1973, pp. 41–51, doi:10.1145/512927.512931) and compiled to a flat stack-machine tape, and the evaluator is `template <class T> eval(t, x, dx)`. Forward-mode AD works on any program built from elementary operations, so the tape gives Jacobians exact to rounding with no symbolic algebra. The tape is constant-folded at compile time, and integer powers become repeated multiplication (`PowInt`).
+
+The libraries considered are double-only (muParser, TinyExpr, as far as the plan could check) or not confirmed to work with a custom number type (ExprTk), so they would have forced finite-difference Jacobians.
+
+**Safety.** A model cannot reach files, the system or `eval`. Parser nesting is limited to 200 levels, each expression's evaluation stack to 64 entries, and the number of `let` definitions to 64, so a malformed or hostile model can only produce an error message.
+
+### ADR-12: Runtime dimension by dispatch over N = 1…12
+The core stays templated on a compile-time N (ADR D1). `nds::run(model, config)` switches on `model.dim()` and calls the solver instantiated for that N (`RuntimeSystem<N>` wraps the tape). No v0.1/v0.2 header or test changed for this.
+
+The cost is compile time and binary size: 12 dimensions × 8 solvers are instantiated. Models with more than 12 states are rejected with a message. A dynamic-extent core (plan option R2) stays on the list for when it is needed.
+
+### ADR-13: Cost of interpreting the model
+Measured on Lorenz, `t ∈ [0, 50]`, rtol 1e-8, atol 1e-10. The figures are the best of 7 runs, with GCC 13.3 `-O3` on the cloud machine (Intel Xeon @ 2.10 GHz). Both versions take the same number of steps:
+
+| Solver | Compiled `systems::Lorenz` | Typed-in model (tape) | Ratio |
+|---|---|---|---|
+| DP45 (5483 steps) | 0.67 ms | 1.58 ms | 2.4× |
+| Crank–Nicolson (74 803 steps) | 41.9 ms | 146.5 ms | 3.5× |
+
+The ratio is larger for Crank–Nicolson because each Newton iteration evaluates the Jacobian through the tape with `Dual` numbers. For interactive use these times are well below a screen refresh. Generating C++ from the model and compiling it would remove this cost, but it needs a compiler at run time and is out of scope.
+
+### ADR-14: Dear ImGui + ImPlot on GLFW / OpenGL 3, off by default
+All three libraries are MIT or zlib licensed. They are fetched with `FetchContent` and pinned to Dear ImGui v1.93.1, ImPlot v1.1 and GLFW 3.4. They build with the same compiler and CMake as the library, and the result is a single executable.
+
+`NDS_BUILD_STUDIO` defaults to OFF, so the header-only library and its tests never need GUI dependencies. The `msvc-studio` and `gcc-studio` presets turn it on.
+
+The UI code (`studio.cpp`) is kept separate from the window code (`main.cpp`). That lets `nds_studio_smoke` drive it with no window, using Dear ImGui's null backend.
+
+### ADR-15: Worker thread, cancellation and plot decimation
+**Worker thread.** A run executes on a `std::jthread`. Its observer appends every accepted point to a buffer guarded by a mutex, and the GUI thread copies the new points each frame.
+
+**Cancel.** Cancel requests a stop through the thread's `std::stop_token`. The observer then returns false, and `nds::run` unwinds the solver with an internal exception, so the solver loops did not change.
+
+**Decimation.** All points are kept for CSV export. The plots show every k-th point, with k chosen so that at most 100 000 points are drawn per series (G5). ImPlot's README says it handles tens to hundreds of thousands of points without issue.
+
+### ADR-16: When Verlet and Forest–Ruth are offered
+Velocity Verlet and Forest–Ruth 4 need a separable system q' = g(p), p' = F(q) (ADR-6). The compiler records which states each equation depends on, following `let` definitions. A model counts as **partitioned** only when all of the following hold:
+- it has an even number of states;
+- it does not use `t`;
+- every equation in the first half depends only on states in the second half, and vice versa.
+
+Only then does the solver list enable those two methods. For a partitioned model that is not Hamiltonian, Verlet is still second order but not symplectic, and the code comment says so.
+
+### 6.1 Edge cases (v0.3)
+- **A state with no `init`** starts at 0, and the editor shows a warning.
+- **Unknown names, duplicate equations, a parameter that shadows a state, and the reserved names `t` and `pi`** are reported with their line and column. Several errors are reported at once.
+- **Non-smooth functions** (`abs`, `sign`, `min`, `max`) take their derivative from the active branch, as in `autodiff.hpp`.
+- **Stiff problem on DP45.** After more than 100 000 accepted DP45 steps, the Studio suggests Crank–Nicolson. The threshold comes from the v0.1 Van der Pol measurement (~290 k DP45 steps at μ = 500, §4.1).
+- **Solver failure** (step below h_min, step limit, Newton failure) is shown as a message, not a crash.
+
+---
+
 ## References
 
 Primary sources checked for this document:

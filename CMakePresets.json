@@ -1,6 +1,10 @@
 {
   "version": 3,
-  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "msvc-release",
@@ -8,29 +12,106 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/msvc",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
     },
     {
       "name": "gcc-release",
       "displayName": "GCC/Clang Release (Ninja or Make)",
       "binaryDir": "${sourceDir}/build/gcc-release",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     },
     {
       "name": "gcc-debug",
       "displayName": "GCC/Clang Debug",
       "binaryDir": "${sourceDir}/build/gcc-debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "msvc-studio",
+      "displayName": "MSVC (VS 2022) Release + NDS Studio GUI",
+      "inherits": "msvc-release",
+      "binaryDir": "${sourceDir}/build/msvc-studio",
+      "cacheVariables": {
+        "NDS_BUILD_STUDIO": "ON"
+      }
+    },
+    {
+      "name": "gcc-studio",
+      "displayName": "GCC/Clang Release + NDS Studio GUI",
+      "inherits": "gcc-release",
+      "binaryDir": "${sourceDir}/build/gcc-studio",
+      "cacheVariables": {
+        "NDS_BUILD_STUDIO": "ON"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "msvc-release", "configurePreset": "msvc-release", "configuration": "Release" },
-    { "name": "msvc-debug",   "configurePreset": "msvc-release", "configuration": "Debug" },
-    { "name": "gcc-release",  "configurePreset": "gcc-release" },
-    { "name": "gcc-debug",    "configurePreset": "gcc-debug" }
+    {
+      "name": "msvc-release",
+      "configurePreset": "msvc-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "msvc-debug",
+      "configurePreset": "msvc-release",
+      "configuration": "Debug"
+    },
+    {
+      "name": "gcc-release",
+      "configurePreset": "gcc-release"
+    },
+    {
+      "name": "gcc-debug",
+      "configurePreset": "gcc-debug"
+    },
+    {
+      "name": "msvc-studio",
+      "configurePreset": "msvc-studio",
+      "configuration": "Release"
+    },
+    {
+      "name": "gcc-studio",
+      "configurePreset": "gcc-studio"
+    }
   ],
   "testPresets": [
-    { "name": "msvc-release", "configurePreset": "msvc-release", "configuration": "Release", "output": { "outputOnFailure": true } },
-    { "name": "gcc-release",  "configurePreset": "gcc-release", "output": { "outputOnFailure": true } }
+    {
+      "name": "msvc-release",
+      "configurePreset": "msvc-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "gcc-release",
+      "configurePreset": "gcc-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "msvc-studio",
+      "configurePreset": "msvc-studio",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "gcc-studio",
+      "configurePreset": "gcc-studio",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }
