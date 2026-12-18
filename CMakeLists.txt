@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NonlinearDynamicsEngine VERSION 0.1.0 LANGUAGES CXX)
+project(NonlinearDynamicsEngine VERSION 0.2.0 LANGUAGES CXX)
 
 option(NDS_BUILD_TESTS    "Build unit tests (fetches Catch2 v3)" ON)
 option(NDS_BUILD_EXAMPLES "Build example/benchmark executables"  ON)
@@ -37,6 +37,14 @@ if(NDS_BUILD_EXAMPLES)
   add_executable(lorenz_and_vanderpol examples/lorenz_and_vanderpol.cpp)
   target_link_libraries(lorenz_and_vanderpol PRIVATE nds::nds)
   nds_set_project_options(lorenz_and_vanderpol)
+
+  add_executable(energy_drift examples/energy_drift.cpp)
+  target_link_libraries(energy_drift PRIVATE nds::nds)
+  nds_set_project_options(energy_drift)
+
+  add_executable(stability_demo examples/stability_demo.cpp)
+  target_link_libraries(stability_demo PRIVATE nds::nds)
+  nds_set_project_options(stability_demo)
 endif()
 
 # ---- tests ---------------------------------------------------------------
@@ -54,7 +62,10 @@ if(NDS_BUILD_TESTS)
   add_executable(nds_tests
     tests/test_autodiff.cpp
     tests/test_convergence.cpp
-    tests/test_stiff.cpp)
+    tests/test_stiff.cpp
+    tests/test_symplectic.cpp
+    tests/test_eigen.cpp
+    tests/test_stability.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)
