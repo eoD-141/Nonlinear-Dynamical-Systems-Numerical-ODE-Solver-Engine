@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NonlinearDynamicsEngine VERSION 0.2.0 LANGUAGES CXX)
+project(NonlinearDynamicsEngine VERSION 0.3.0 LANGUAGES CXX)
 
 option(NDS_BUILD_TESTS    "Build unit tests (fetches Catch2 v3)" ON)
 option(NDS_BUILD_EXAMPLES "Build example/benchmark executables"  ON)
