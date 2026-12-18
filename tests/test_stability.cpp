@@ -113,9 +113,10 @@ TEST_CASE("Double pendulum equilibria", "[stability][double_pendulum]") {
     REQUIRE_THAT(up.point.x[0], WithinAbs(pi, 1e-10));
     REQUIRE(up.stability.type == EquilibriumType::Saddle);
     REQUIRE(up.stability.n_unstable == 2);
-    // mixed (0, pi) and (pi, 0): one unstable pair, one centre pair -> non-hyperbolic
+    // mixed (0, pi) and (pi, 0): one real +-lambda pair and one centre pair -> non-hyperbolic,
+    // but the eigenvalue with Re > 0 makes it unstable (linearized instability theorem)
     const auto mixed = nds::analyze<4>(dp, nds::State<4>{0.02, pi - 0.03, 0.0, 0.0});
     REQUIRE(mixed.point.converged);
-    REQUIRE(mixed.stability.type == EquilibriumType::NonHyperbolic);
+    REQUIRE(mixed.stability.type == EquilibriumType::NonHyperbolicUnstable);
     REQUIRE(mixed.stability.n_unstable == 1);
 }
