@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NonlinearDynamicsEngine VERSION 0.1.0 LANGUAGES CXX)
+project(NonlinearDynamicsEngine VERSION 0.2.0 LANGUAGES CXX)
 
 option(NDS_BUILD_TESTS    "Build unit tests (fetches Catch2 v3)" ON)
 option(NDS_BUILD_EXAMPLES "Build example/benchmark executables"  ON)
@@ -54,7 +54,10 @@ if(NDS_BUILD_TESTS)
   add_executable(nds_tests
     tests/test_autodiff.cpp
     tests/test_convergence.cpp
-    tests/test_stiff.cpp)
+    tests/test_stiff.cpp
+    tests/test_symplectic.cpp
+    tests/test_eigen.cpp
+    tests/test_stability.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)
