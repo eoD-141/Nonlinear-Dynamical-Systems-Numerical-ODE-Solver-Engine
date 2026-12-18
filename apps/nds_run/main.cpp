@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+// nds_run: solve a model written in the NDS model language from the command line (v0.3).
+//
+//   nds_run MODEL.ode [options]          or      nds_run --preset lorenz [options]
+//
+// Options:
+//   --solver KEY        rk4 | dp45 | cn | be | midpoint | gl4 | verlet | fr4   (default dp45)
+//   --t0 T  --t1 T      time interval (default 0 .. 10, or the preset's suggestion)
+//   --h H               step for fixed-step solvers (default 0.01)
+//   --rtol R --atol A   tolerances for adaptive solvers (default 1e-6, 1e-9)
+//   --param NAME=VALUE  override a parameter (repeatable)
+//   --init NAME=VALUE   override an initial value (repeatable)
+//   --out FILE.csv      write the trajectory (t, states..., h); --stride K keeps every K-th row
+//   --equilibrium V1,V2,...   find and classify an equilibrium from this guess instead of integrating
+//   --list-presets      print the built-in example models;  --print-preset NAME  print one
+//   --check             only compile the model and report its states, parameters and warnings
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "nds/nds.hpp"
+
+namespace {
+
+int usage(const char* msg = nullptr) {
+    if (msg) std::fprintf(stderr, "nds_run: %s\n\n", msg);
+    std::fprintf(stderr,
+                 "usage: nds_run MODEL.ode | --preset NAME  [--solver KEY] [--t0 T] [--t1 T] [--h H]\n"
+                 "              [--rtol R] [--atol A] [--param NAME=VALUE]... [--init NAME=VALUE]...\n"
+                 "              [--out FILE.csv] [--stride K] [--equilibrium V1,V2,...] [--check]\n"
+                 "       nds_run --list-presets | --print-preset NAME\n"
+                 "solvers:");
+    for (const auto& s : nds::solver_table) std::fprintf(stderr, " %.*s", static_cast<int>(s.key.size()), s.key.data());
+    std::fprintf(stderr, "\n");
+    return 2;
+}
+
+bool parse_double(const std::string& s, double& v) {
+    char* end = nullptr;
+    v = std::strtod(s.c_str(), &end);
+    return end && *end == '\0' && !s.empty();
+}
+
+bool split_assign(const std::string& s, std::string& name, double& v) {
+    const auto eq = s.find('=');
+    if (eq == std::string::npos) return false;
+    name = s.substr(0, eq);
+    return parse_double(s.substr(eq + 1), v);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::vector<std::string> args(argv + 1, argv + argc);
+    if (args.empty()) return usage();
+
+    std::string model_path, preset_name, out_path;
+    nds::RunConfig cfg;
+    bool t1_given = false, solver_given = false, check_only = false;
+    std::size_t stride = 1;
+    std::map<std::string, double> params, inits;
+    std::vector<double> eq_guess;
+    bool want_eq = false;
+
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto val = [&](const char* what) -> std::string {
+            if (i + 1 >= args.size()) { std::fprintf(stderr, "nds_run: %s needs a value\n", what); std::exit(2); }
+            return args[++i];
+        };
+        auto num = [&](const char* what) {
+            double v;
+            const std::string s = val(what);
+            if (!parse_double(s, v)) { std::fprintf(stderr, "nds_run: bad number for %s: '%s'\n", what, s.c_str()); std::exit(2); }
+            return v;
+        };
+        if (a == "--list-presets") {
+            for (const auto& p : nds::expr::presets)
+                std::printf("%-16.*s %.*s\n", static_cast<int>(p.name.size()), p.name.data(), static_cast<int>(p.title.size()), p.title.data());
+            return 0;
+        } else if (a == "--print-preset") {
+            const auto* p = nds::expr::find_preset(val("--print-preset"));
+            if (!p) return usage("unknown preset");
+            std::fwrite(p->source.data(), 1, p->source.size(), stdout);
+            return 0;
+        } else if (a == "--preset") preset_name = val("--preset");
+        else if (a == "--solver") {
+            const auto* s = nds::find_solver(val("--solver"));
+            if (!s) return usage("unknown solver");
+            cfg.solver = s->kind;
+            solver_given = true;
+        } else if (a == "--t0") cfg.t0 = num("--t0");
+        else if (a == "--t1") { cfg.t1 = num("--t1"); t1_given = true; }
+        else if (a == "--h") cfg.h = num("--h");
+        else if (a == "--rtol") cfg.rtol = num("--rtol");
+        else if (a == "--atol") cfg.atol = num("--atol");
+        else if (a == "--out") out_path = val("--out");
+        else if (a == "--stride") stride = static_cast<std::size_t>(std::max(1.0, num("--stride")));
+        else if (a == "--check") check_only = true;
+        else if (a == "--param" || a == "--init") {
+            std::string name;
+            double v;
+            if (!split_assign(val(a.c_str()), name, v)) return usage("expected NAME=VALUE");
+            (a == "--param" ? params : inits)[name] = v;
+        } else if (a == "--equilibrium") {
+            want_eq = true;
+            std::stringstream ss(val("--equilibrium"));
+            std::string tok;
+            while (std::getline(ss, tok, ',')) {
+                double v;
+                if (!parse_double(tok, v)) return usage("bad number in --equilibrium");
+                eq_guess.push_back(v);
+            }
+        } else if (!a.empty() && a[0] == '-') return usage(("unknown option " + a).c_str());
+        else model_path = a;
+    }
+
+    std::string src;
+    if (!preset_name.empty()) {
+        const auto* p = nds::expr::find_preset(preset_name);
+        if (!p) return usage("unknown preset (see --list-presets)");
+        src = std::string(p->source);
+        if (!t1_given) cfg.t1 = p->t1;
+        if (!solver_given) cfg.solver = nds::find_solver(p->solver)->kind;
+    } else if (!model_path.empty()) {
+        std::ifstream f(model_path);
+        if (!f) { std::fprintf(stderr, "nds_run: cannot open %s\n", model_path.c_str()); return 1; }
+        std::stringstream ss;
+        ss << f.rdbuf();
+        src = ss.str();
+    } else return usage("no model given");
+
+    nds::expr::Model model;
+    try {
+        model = nds::expr::Model::compile(src, params);
+    } catch (const nds::expr::CompileError& e) {
+        std::fprintf(stderr, "%s: model has errors:\n%s\n", model_path.empty() ? preset_name.c_str() : model_path.c_str(), e.what());
+        return 1;
+    }
+    for (const auto& w : model.warnings())
+        std::fprintf(stderr, "warning: line %d, col %d: %s\n", w.pos.line, w.pos.col, w.message.c_str());
+
+    std::vector<double> x0 = model.initial_state();
+    const auto& names = model.state_names();
+    for (const auto& [n, v] : inits) {
+        bool found = false;
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (names[i] == n) { x0[i] = v; found = true; }
+        if (!found) { std::fprintf(stderr, "nds_run: --init for unknown state '%s'\n", n.c_str()); return 2; }
+    }
+
+    if (check_only) {
+        std::printf("states (%zu):", names.size());
+        for (std::size_t i = 0; i < names.size(); ++i) std::printf(" %s=%g", names[i].c_str(), x0[i]);
+        std::printf("\nparameters:");
+        for (std::size_t i = 0; i < model.param_names().size(); ++i)
+            std::printf(" %s=%g", model.param_names()[i].c_str(), model.param_values()[i]);
+        std::printf("\ntime-dependent: %s, partitioned (Verlet/FR4 usable): %s, tape: %zu instructions\n",
+                    model.depends_on_time() ? "yes" : "no", model.partitioned() ? "yes" : "no", model.tape_size());
+        return 0;
+    }
+
+    if (want_eq) {
+        if (eq_guess.size() != model.dim()) { std::fprintf(stderr, "nds_run: --equilibrium needs %zu values\n", model.dim()); return 2; }
+        const auto e = nds::find_equilibrium(model, eq_guess, cfg.t0);
+        if (!e.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", e.error.c_str()); return 1; }
+        std::printf("%s after %zu Newton iterations, |f| = %.3e\n", e.converged ? "converged" : "NOT converged", e.iterations, e.residual);
+        for (std::size_t i = 0; i < e.x.size(); ++i) std::printf("  %s* = %.15g\n", names[i].c_str(), e.x[i]);
+        std::printf("eigenvalues of the Jacobian:\n");
+        for (const auto& l : e.eigenvalues) std::printf("  % .12g %+.12gi\n", l.real(), l.imag());
+        std::printf("type: %s  (stable %zu, centre %zu, unstable %zu)\n", std::string(nds::to_string(e.type)).c_str(),
+                    e.n_stable, e.n_center, e.n_unstable);
+        return e.converged ? 0 : 1;
+    }
+
+    std::ofstream out;
+    std::size_t row = 0;
+    double t_prev = cfg.t0;
+    if (!out_path.empty()) {
+        out.open(out_path);
+        if (!out) { std::fprintf(stderr, "nds_run: cannot write %s\n", out_path.c_str()); return 1; }
+        out << std::setprecision(std::numeric_limits<double>::max_digits10);
+        out << "# model=" << (model_path.empty() ? preset_name : model_path) << " solver=" << nds::solver_info(cfg.solver).key << '\n';
+        out << 't';
+        for (const auto& n : names) out << ',' << n;
+        out << ",h\n";
+    }
+    std::vector<double> x_end(x0);
+    double t_end = cfg.t0;
+    const auto start = std::chrono::steady_clock::now();
+    const auto res = nds::run(model, cfg, x0, [&](double t, const double* x, std::size_t n) {
+        if (out.is_open() && row++ % stride == 0) {
+            out << t;
+            for (std::size_t i = 0; i < n; ++i) out << ',' << x[i];
+            out << ',' << (t - t_prev) << '\n';
+        }
+        t_prev = t;
+        t_end = t;
+        x_end.assign(x, x + n);
+        return true;
+    });
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!res.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", res.error.c_str()); return 1; }
+    const auto& s = res.stats;
+    std::printf("solver %.*s: %s, steps %zu (accepted %zu, rejected %zu), f evals %zu, Jacobians %zu, Newton %zu, %.1f ms\n",
+                static_cast<int>(nds::solver_info(cfg.solver).key.size()), nds::solver_info(cfg.solver).key.data(),
+                s.success ? "ok" : "FAILED", s.steps, s.accepted, s.rejected, s.f_evals, s.jac_evals, s.newton_iters, ms);
+    std::printf("x(%g) =", t_end);
+    for (std::size_t i = 0; i < x_end.size(); ++i) std::printf(" %s=%.12g", names[i].c_str(), x_end[i]);
+    std::printf("\n");
+    return s.success ? 0 : 1;
+}
