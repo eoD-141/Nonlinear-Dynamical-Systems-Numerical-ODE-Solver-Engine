@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/// \file expr/presets.hpp
+/// Example models in the NDS model language, shared by nds_run and NDS Studio.
+
+#include <array>
+#include <string_view>
+
+namespace nds::expr {
+
+struct Preset {
+    std::string_view name;
+    std::string_view title;
+    std::string_view source;
+    std::string_view solver;   ///< suggested solver key (see runtime.hpp)
+    double t1;                 ///< suggested end time
+};
+
+inline constexpr std::array<Preset, 7> presets{{
+    {"lorenz", "Lorenz attractor", R"(# Lorenz (1963): chaotic attractor
+param sigma = 10, rho = 28, beta = 8/3
+x' = sigma*(y - x)
+y' = x*(rho - z) - y
+z' = x*y - beta*z
+init x = 1, y = 1, z = 1
+)", "dp45", 50.0},
+    {"vanderpol", "Van der Pol (stiff, mu = 500)", R"(# Van der Pol oscillator  x'' - mu (1 - x^2) x' + x = 0,  stiff for large mu
+param mu = 500
+x' = v
+v' = mu*(1 - x^2)*v - x
+init x = 2, v = 0
+)", "cn", 3000.0},
+    {"double_pendulum", "Double pendulum (Lagrangian form)", R"(# Double pendulum, point masses m1, m2 on rods l1, l2; angles from the downward vertical
+param m1 = 1, m2 = 1, l1 = 1, l2 = 1, g = 9.81
+let d   = th1 - th2
+let a11 = (m1 + m2)*l1
+let a12 = m2*l2*cos(d)
+let a21 = l1*cos(d)
+let a22 = l2
+let r1  = -m2*l2*w2^2*sin(d) - (m1 + m2)*g*sin(th1)
+let r2  = l1*w1^2*sin(d) - g*sin(th2)
+let det = a11*a22 - a12*a21
+th1' = w1
+th2' = w2
+w1'  = (r1*a22 - a12*r2)/det
+w2'  = (a11*r2 - a21*r1)/det
+init th1 = pi/2, th2 = pi/2, w1 = 0, w2 = 0
+)", "gl4", 20.0},
+    {"kepler", "Kepler orbit (e = 0.6)", R"(# Kepler problem H = |p|^2/2 - 1/|q|  (partitioned: Verlet / Forest-Ruth apply)
+param e = 0.6
+let r3 = (q1^2 + q2^2)^1.5
+q1' = p1
+q2' = p2
+p1' = -q1/r3
+p2' = -q2/r3
+init q1 = 1 - e, q2 = 0, p1 = 0, p2 = sqrt((1 + e)/(1 - e))
+)", "fr4", 62.83185307179586},
+    {"pendulum", "Simple pendulum", R"(# Simple pendulum q'' = -w0^2 sin q  (partitioned: Verlet / Forest-Ruth apply)
+param w0 = 1
+q' = p
+p' = -w0^2*sin(q)
+init q = 2, p = 0
+)", "verlet", 100.0},
+    {"duffing", "Forced Duffing oscillator", R"(# Duffing oscillator x'' + d x' + a x + b x^3 = gam cos(w t)
+param d = 0.3, a = -1, b = 1, gam = 0.5, w = 1.2
+x' = v
+v' = -d*v - a*x - b*x^3 + gam*cos(w*t)
+init x = 1, v = 0
+)", "dp45", 200.0},
+    {"rossler", "Rossler attractor", R"(# Rossler (1976)
+param a = 0.2, b = 0.2, c = 5.7
+x' = -y - z
+y' = x + a*y
+z' = b + z*(x - c)
+init x = 1, y = 1, z = 1
+)", "dp45", 200.0},
+}};
+
+inline const Preset* find_preset(std::string_view name) {
+    for (const auto& p : presets)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+} // namespace nds::expr

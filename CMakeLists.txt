@@ -65,8 +65,17 @@ if(NDS_BUILD_TESTS)
     tests/test_stiff.cpp
     tests/test_symplectic.cpp
     tests/test_eigen.cpp
-    tests/test_stability.cpp)
+    tests/test_stability.cpp
+    tests/test_expr.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)
+endif()
+
+# ---- command-line runner for typed-in models (v0.3) ------------------------
+option(NDS_BUILD_APPS "Build the nds_run command-line tool" ON)
+if(NDS_BUILD_APPS)
+  add_executable(nds_run apps/nds_run/main.cpp)
+  target_link_libraries(nds_run PRIVATE nds::nds)
+  nds_set_project_options(nds_run)
 endif()

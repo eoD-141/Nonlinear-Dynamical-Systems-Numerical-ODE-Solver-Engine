@@ -87,6 +87,13 @@ template <class T> Dual<T> sinh(const Dual<T>& a) { using std::sinh; using std::
 template <class T> Dual<T> cosh(const Dual<T>& a) { using std::sinh; using std::cosh; return {cosh(a.v), sinh(a.v) * a.d}; }
 template <class T> Dual<T> atan(const Dual<T>& a) { using std::atan; return {atan(a.v), a.d / (T(1) + a.v * a.v)}; }
 template <class T> Dual<T> abs(const Dual<T>& a)  { return a.v < T(0) ? -a : a; }  // derivative undefined at 0; returns +d
+template <class T> Dual<T> asin(const Dual<T>& a) { using std::asin; using std::sqrt; return {asin(a.v), a.d / sqrt(T(1) - a.v * a.v)}; }
+template <class T> Dual<T> acos(const Dual<T>& a) { using std::acos; using std::sqrt; return {acos(a.v), -a.d / sqrt(T(1) - a.v * a.v)}; }
+/// atan2(y, x): d = (x y' - y x') / (x^2 + y^2).
+template <class T> Dual<T> atan2(const Dual<T>& y, const Dual<T>& x) {
+    using std::atan2;
+    return {atan2(y.v, x.v), (x.v * y.d - y.v * x.d) / (x.v * x.v + y.v * y.v)};
+}
 
 /// u^p for constant real exponent p: d = p u^(p-1) u'.
 template <class T> Dual<T> pow(const Dual<T>& a, double p) {

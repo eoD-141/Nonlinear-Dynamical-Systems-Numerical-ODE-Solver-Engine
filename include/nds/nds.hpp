@@ -4,7 +4,7 @@
 /// Umbrella header for the Nonlinear Dynamical Systems engine.
 
 #define NDS_VERSION_MAJOR 0
-#define NDS_VERSION_MINOR 2
+#define NDS_VERSION_MINOR 3
 #define NDS_VERSION_PATCH 0
 
 #include "types.hpp"
@@ -16,3 +16,7 @@
 #include "symplectic.hpp"
 #include "eigen.hpp"
 #include "stability.hpp"
+#include "expr/parser.hpp"
+#include "expr/model.hpp"
+#include "expr/presets.hpp"
+#include "runtime.hpp"
