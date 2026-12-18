@@ -5,3 +5,4 @@ out/
 CMakeUserPresets.json
 __pycache__/
 *.png
+!docs/images/*.png
