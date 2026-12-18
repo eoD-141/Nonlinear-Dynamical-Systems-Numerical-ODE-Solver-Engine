@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. A small Python script plots the CSV output.
 
-**Version 0.2.0** adds symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.3.0** adds **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -16,7 +16,9 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
 | `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian) | v0.1.0 / v0.2.0 |
-| NDS Studio: type-your-own-equations GUI (expression parser, runtime dimension, Dear ImGui + ImPlot) | planned v0.3 |
+| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 7 example models | v0.3.0 |
+| `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
+| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot) | v0.3.0 |
 | `chaos.hpp`: Benettin Lyapunov exponent, Poincaré sections, OpenMP bifurcation sweeps | planned v0.4 |
 | `trajectory_opt.hpp`: iLQR | planned v0.5 |
 
@@ -54,6 +56,8 @@ python3 python/plot_v010.py out      # needs numpy + matplotlib
 | `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift` and `stability_demo` |
 | `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. The only parallel loop so far is the multi-start equilibrium search in `stability.hpp` (`analyze_all`). |
 | `NDS_NATIVE` | OFF | GCC/Clang only: `-march=native` |
+| `NDS_BUILD_APPS` | ON | `nds_run` command-line runner (no extra dependencies) |
+| `NDS_BUILD_STUDIO` | OFF | NDS Studio GUI. Fetches Dear ImGui v1.93.1, ImPlot v1.1 and GLFW 3.4. Presets `msvc-studio` / `gcc-studio` turn it on. On Linux, GLFW needs the X11 development packages (on Ubuntu: `libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev libxkbcommon-dev`). |
 
 Optimisation flags are `-O3` on GCC/Clang and `/O2 /fp:precise` on MSVC (`cmake/CompilerWarnings.cmake`).
 
@@ -111,6 +115,58 @@ auto a = nds::analyze<3>(nds::systems::Lorenz{}, nds::State<3>{8.0, 8.0, 27.0});
 // a.point.x = (8.485.., 8.485.., 27), a.stability.type == EquilibriumType::SaddleFocus
 auto lambdas = nds::eigenvalues<3>(nds::jacobian<3>(nds::systems::Lorenz{}, 0.0, a.point.x)).values;
 ```
+
+---
+
+## NDS Studio (v0.3)
+
+![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
+
+Type a model in the left-hand editor, or pick one of the 7 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The right-hand tabs show:
+- **Time series** of every state;
+- **Phase portrait** of any two states;
+- **Step size** h(t) on a log scale, which shows how the adaptive solvers react to stiffness;
+- **Stability**: Newton's method finds an equilibrium near a guess, and the eigenvalues of the exact Jacobian classify it (same code as `stability.hpp`).
+
+![NDS Studio: stability tab](docs/images/studio-lorenz-stability.png)
+
+Models can be saved and loaded as `.ode` text files, and trajectories exported as CSV. Both screenshots were taken by the app itself (`--screenshot`) in a headless X server.
+
+```powershell
+cmake --preset msvc-studio
+cmake --build --preset msvc-studio
+.\build\msvc-studio\Release\nds_studio.exe
+```
+On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--run`, `--tab 0..3`, `--equilibrium`, `--size WxH`, `--screenshot FILE.ppm`.
+
+### The model language
+```
+# Lorenz (1963)
+param sigma = 10, rho = 28, beta = 8/3
+let   s = sigma*(y - x)          # helper expression, can use states, params, t and earlier lets
+x' = s
+y' = x*(rho - z) - y
+z' = x*y - beta*z
+init x = 1, y = 1, z = 1         # a state without init starts at 0 (with a warning)
+```
+- One `x' = ...` line per state. The states are the names on the left-hand sides, in the order the equations are written.
+- Operators `+ - * / ^` (with `^` right-associative, and `-x^2` = `-(x^2)`), parentheses, numbers like `1.5e-3`, the time `t` and the constant `pi`.
+- Functions: `sin cos tan asin acos atan atan2 sinh cosh tanh exp log sqrt abs sign min max pow`.
+- Comments start with `#` or `//`. A `;` separates statements on one line.
+
+The source is parsed by a Pratt parser into a syntax tree. That tree is constant-folded and compiled into a flat stack-machine tape. The same tape is evaluated with `double` for f(t, x) and with `Dual<double>` for the exact Jacobian, so the implicit solvers and the stability analysis need no finite differences. Models with up to 12 states are dispatched at run time to the compile-time-sized solvers.
+
+A model is detected as **partitioned** when it has an even number of states, does not use `t`, and the first half of the equations (positions q) depend only on the second half of the states (momenta p) and vice versa, i.e. q' = g(p), p' = F(q). The `kepler` and `pendulum` examples are written that way. Only then are **Velocity Verlet** and **Forest–Ruth 4** enabled. These two need a separable Hamiltonian (ADR-6). All 8 solvers are rk4, dp45, cn, be, midpoint, gl4, verlet and fr4.
+
+### `nds_run`: the same models from the command line
+```bash
+nds_run --list-presets
+nds_run --preset kepler --solver fr4 --h 0.01 --t1 100
+nds_run model.ode --solver dp45 --rtol 1e-8 --atol 1e-10 --param rho=99.96 --out traj.csv
+nds_run --preset lorenz --equilibrium 8,8,27
+nds_run model.ode --check            # compile only: states, parameters, warnings
+```
+`nds_run --preset lorenz --rtol 1e-8 --atol 1e-10` takes 5483 accepted and 35 rejected steps with 33110 f evaluations, the same counts as the compiled `nds::systems::Lorenz` in v0.1.0. The test `test_expr.cpp` checks that the two trajectories are identical.
 
 ---
 
@@ -361,10 +417,12 @@ The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, c
 include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp stability.hpp
                io.hpp systems.hpp types.hpp nds.hpp
 examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp
+               runtime.hpp  expr/parser.hpp expr/model.hpp expr/presets.hpp
+apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke_test.cpp}
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
-               test_symplectic.cpp test_eigen.cpp test_stability.cpp
+               test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
 python/        plot_v010.py plot_v020.py
-docs/          DESIGN_RATIONALE.md
+docs/          DESIGN_RATIONALE.md  images/
 cmake/         CompilerWarnings.cmake
 ```
 
@@ -383,6 +441,8 @@ cmake/         CompilerWarnings.cmake
 - E. Forest, R. D. Ruth, "Fourth-order symplectic integration," *Physica D* 43, 105, 1990.
 - M. P. Calvo, J. M. Sanz-Serna, "The development of variable-step symplectic integrators, with application to the two-body problem," *SIAM J. Sci. Comput.* 14, 936, 1993.
 - M. H. Lee, M. J. Duncan, H. F. Levison, "Variable timestep integrators for long-term orbital integrations," 1997. arXiv:astro-ph/9703117
+- V. R. Pratt, "Top down operator precedence," *Proc. 1st ACM SIGACT-SIGPLAN POPL*, 41–51, 1973. doi:10.1145/512927.512931
+- O. Rössler, "An equation for continuous chaos," *Phys. Lett. A* 57(5), 397–398, 1976. doi:10.1016/0375-9601(76)90101-8
 - G. H. Golub, C. F. Van Loan, *Matrix Computations*, 4th ed., Johns Hopkins, 2013.
 
 ## License
