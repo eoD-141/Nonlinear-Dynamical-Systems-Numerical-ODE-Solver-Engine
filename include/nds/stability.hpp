@@ -9,9 +9,13 @@
 ///
 /// For a hyperbolic equilibrium (no eigenvalue with zero real part) the linearization
 /// determines the local phase portrait (Hartman-Grobman theorem; Strogatz, "Nonlinear
-/// Dynamics and Chaos", 2nd ed., 2015, ch. 6). For a non-hyperbolic one the linearization is
-/// inconclusive and the report says so instead of guessing (e.g. centres of Hamiltonian
-/// systems such as the hanging double pendulum).
+/// Dynamics and Chaos", 2nd ed., 2015, ch. 6). For a non-hyperbolic one the linearization
+/// still decides one case: if some eigenvalue has Re > 0 the equilibrium is unstable whatever
+/// the other eigenvalues are (linearized instability theorem; see e.g. O. Kincl, "Veta o
+/// linearizovane nestabilite", Charles University lecture notes,
+/// https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf).
+/// Otherwise (no Re > 0, some Re = 0) it is inconclusive and the report says so instead of
+/// guessing (e.g. centres of Hamiltonian systems such as the hanging double pendulum).
 
 #include <cmath>
 #include <complex>
@@ -91,7 +95,8 @@ enum class EquilibriumType {
     UnstableFocus,   ///< all Re > 0, some complex pair
     Saddle,          ///< Re of both signs, all real
     SaddleFocus,     ///< Re of both signs, some complex pair
-    NonHyperbolic    ///< some Re = 0 (within tolerance): linearization inconclusive
+    NonHyperbolic,   ///< some Re = 0 (within tolerance), none > 0: linearization inconclusive
+    NonHyperbolicUnstable  ///< some Re = 0 and some Re > 0: unstable (linearized instability)
 };
 
 inline std::string_view to_string(EquilibriumType k) {
@@ -103,6 +108,7 @@ inline std::string_view to_string(EquilibriumType k) {
         case EquilibriumType::Saddle: return "saddle";
         case EquilibriumType::SaddleFocus: return "saddle-focus";
         case EquilibriumType::NonHyperbolic: return "non-hyperbolic (linearization inconclusive)";
+        case EquilibriumType::NonHyperbolicUnstable: return "unstable, non-hyperbolic (some Re > 0, some Re = 0)";
     }
     return "unknown";
 }
@@ -145,7 +151,9 @@ StabilityReport<N> classify(const Matrix<N>& J, double tol = 1e-10) {
         r.det = p.real();
     }
     r.hyperbolic = r.eig.converged && r.n_center == 0;
-    if (!r.hyperbolic) r.type = EquilibriumType::NonHyperbolic;
+    if (!r.hyperbolic)
+        r.type = (r.eig.converged && r.n_unstable > 0) ? EquilibriumType::NonHyperbolicUnstable
+                                                       : EquilibriumType::NonHyperbolic;
     else if (r.n_unstable == 0) r.type = r.has_complex ? EquilibriumType::StableFocus : EquilibriumType::StableNode;
     else if (r.n_stable == 0) r.type = r.has_complex ? EquilibriumType::UnstableFocus : EquilibriumType::UnstableNode;
     else r.type = r.has_complex ? EquilibriumType::SaddleFocus : EquilibriumType::Saddle;

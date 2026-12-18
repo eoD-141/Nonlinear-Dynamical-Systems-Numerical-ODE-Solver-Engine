@@ -408,6 +408,8 @@ The library already owns its LU. Eigenvalues of $N \le 10$ Jacobians are cheap, 
 ### ADR-10: Classification tolerance
 An eigenvalue counts as having zero real part when $|\mathrm{Re}\,\lambda| \le 10^{-10}\max(1, \|J\|_F)$. On the hanging double pendulum, the computed real parts are at most $5.8\times10^{-15}$ in magnitude against $\|J\|_F \approx 22.1$, so the point is correctly reported as non-hyperbolic. Any truly hyperbolic eigenvalue in the tests is at least $2\times10^{-3}$ (Van der Pol, $\mu = 500$: 0.0020000), which is far above the bound.
 
+A non-hyperbolic point that also has an eigenvalue with $\mathrm{Re}\,\lambda > 0$ is labelled `NonHyperbolicUnstable` ("unstable, non-hyperbolic"), not "inconclusive". One eigenvalue with positive real part already makes the equilibrium unstable, whatever the others are (the linearized instability theorem; e.g. O. Kincl, [lecture notes, Charles University](https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf)). The double pendulum's $(0,\pi)$ and $(\pi,0)$ equilibria are this case ($\pm 3.7247$, $\pm 3.7247i$). The label "inconclusive" is kept only when no eigenvalue has $\mathrm{Re} > 0$, as at the hanging position. This was found during the MSVC verification run of v0.2.
+
 ### 5.1 Edge cases (v0.2)
 - **$H_0 = 0$.** The double pendulum start $\theta = (\pi/2, \pi/2)$, $p = 0$ has $H_0 = 0$, so $|H - H_0|/|H_0|$ is undefined. `energy_drift` divides by $E_{\mathrm{ref}} = (m_1+m_2)g\ell_1 + m_2 g \ell_2$ for that system.
 - **$N = 1, 2$ in `eigenvalues`.** These are handled without the Francis sweep (`if constexpr`), so no out-of-range indices are instantiated.
