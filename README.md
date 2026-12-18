@@ -188,7 +188,7 @@ p_{n+1/2} = p_n − (h/2) ∇V(q_n),   q_{n+1} = q_n + h ∇T(p_{n+1/2}),   p_{n
 ### Eigenvalues and stability (v0.2)
 `eigenvalues<N>(A)` reduces A to Hessenberg form with Householder reflections, then runs the Francis implicit double-shift QR iteration until the matrix is in real Schur form. Exceptional shifts are applied every 10 sweeps without deflation. It returns all N eigenvalues sorted by real part, about 10N³ operations (Golub & Van Loan, *Matrix Computations*, 4th ed., ch. 7).
 
-`find_equilibrium` solves f(x*) = 0 by damped Newton with the exact Jacobian. `classify` counts eigenvalues of J(x*) with Re < 0, Re ≈ 0 and Re > 0, using |Re λ| ≤ 10⁻¹⁰·max(1, ‖J‖_F) as "zero". It then labels the point as a stable/unstable node or focus, a saddle or saddle-focus, or **non-hyperbolic**. A non-hyperbolic point has some Re λ = 0, and the linearization cannot decide its stability (Hartman–Grobman; Strogatz 2015, ch. 6). Centres of Hamiltonian systems fall into that class.
+`find_equilibrium` solves f(x*) = 0 by damped Newton with the exact Jacobian. `classify` counts eigenvalues of J(x*) with Re < 0, Re ≈ 0 and Re > 0, using |Re λ| ≤ 10⁻¹⁰·max(1, ‖J‖_F) as "zero". It then labels the point as a stable/unstable node or focus, a saddle or saddle-focus, or **non-hyperbolic**. A non-hyperbolic point has some Re λ = 0. If it also has an eigenvalue with Re λ > 0 it is reported as **unstable, non-hyperbolic**, because one such eigenvalue already makes the point unstable (the linearized instability theorem; e.g. [Kincl, Charles University lecture notes](https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf)). Otherwise the linearization cannot decide its stability (Hartman–Grobman; Strogatz 2015, ch. 6). Centres of Hamiltonian systems fall into that class.
 
 ## Numerical verification (`nds_tests`)
 
@@ -349,7 +349,7 @@ What the runs show:
 | Van der Pol μ = 500 | origin | 499.998, 0.0020 | unstable node |
 | Van der Pol μ = 1 | origin | 0.5 ± 0.8660i | unstable focus |
 | double pendulum | (0, 0) | ±2.3972i, ±5.7874i | non-hyperbolic (centre) |
-| double pendulum | (0, π), (π, 0) | ±3.7247, ±3.7247i | non-hyperbolic (one unstable pair) |
+| double pendulum | (0, π), (π, 0) | ±3.7247, ±3.7247i | unstable, non-hyperbolic (λ = +3.7247 > 0) |
 | double pendulum | (π, π) | ±5.7874, ±2.3972 | saddle |
 
 The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, ch. 9.
