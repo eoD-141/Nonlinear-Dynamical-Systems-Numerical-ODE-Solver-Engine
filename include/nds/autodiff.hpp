@@ -125,4 +125,17 @@ Matrix<N> jacobian(const F& f, double t, const State<N>& x) {
     return J;
 }
 
+/// Exact gradient of a scalar function V(q), q in R^M, with M forward-mode sweeps.
+/// `V` must be callable as V(const Vec<Dual<double>, M>&) -> Dual<double>.
+template <std::size_t M, class Fn>
+State<M> gradient(const Fn& V, const State<M>& q) {
+    State<M> g{};
+    Vec<Dual<double>, M> qd{};
+    for (std::size_t j = 0; j < M; ++j) {
+        for (std::size_t k = 0; k < M; ++k) qd[k] = Dual<double>(q[k], k == j ? 1.0 : 0.0);
+        g[j] = V(qd).d;
+    }
+    return g;
+}
+
 } // namespace nds

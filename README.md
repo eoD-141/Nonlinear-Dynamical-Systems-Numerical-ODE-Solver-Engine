@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. A small Python script plots the CSV output.
 
-**Version 0.1.0** includes forward-mode automatic differentiation, three integrators (one explicit fixed-step, one explicit adaptive and one implicit), and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.2.0** adds symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -12,10 +12,13 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `integrators.hpp`: RK4, Dormand–Prince 5(4) with FSAL and PI control, implicit θ-method (Crank–Nicolson / Backward Euler) with damped Newton | v0.1.0 |
 | `linalg.hpp`: dense LU with partial pivoting, weighted RMS norm | v0.1.0 |
 | `io.hpp`: CSV trajectory and summary writers | v0.1.0 |
-| Symplectic Velocity-Verlet / Ruth-4, double pendulum energy drift | planned v0.2 |
-| `stability.hpp`: Newton fixed-point finder and eigenvalue classification | planned v0.2 |
-| `chaos.hpp`: Benettin Lyapunov exponent, Poincaré sections, OpenMP bifurcation sweeps | planned v0.3 |
-| `trajectory_opt.hpp`: iLQR | planned v0.4 |
+| `symplectic.hpp`: Velocity Verlet, Forest–Ruth 4 (separable H), Gauss–Legendre 2 and 4 (implicit midpoint, order-4 Gauss; any H) | v0.2.0 |
+| `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
+| `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
+| `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian) | v0.1.0 / v0.2.0 |
+| NDS Studio: type-your-own-equations GUI (expression parser, runtime dimension, Dear ImGui + ImPlot) | planned v0.3 |
+| `chaos.hpp`: Benettin Lyapunov exponent, Poincaré sections, OpenMP bifurcation sweeps | planned v0.4 |
+| `trajectory_opt.hpp`: iLQR | planned v0.5 |
 
 ---
 
@@ -48,8 +51,8 @@ python3 python/plot_v010.py out      # needs numpy + matplotlib
 | Option | Default | Effect |
 |---|---|---|
 | `NDS_BUILD_TESTS` | ON | Catch2 unit tests (`nds_tests`) |
-| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol` benchmark |
-| `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. v0.1.0 has no parallel loops yet. They arrive with the bifurcation sweeps. |
+| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift` and `stability_demo` |
+| `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. The only parallel loop so far is the multi-start equilibrium search in `stability.hpp` (`analyze_all`). |
 | `NDS_NATIVE` | OFF | GCC/Clang only: `-march=native` |
 
 Optimisation flags are `-O3` on GCC/Clang and `/O2 /fp:precise` on MSVC (`cmake/CompilerWarnings.cmake`).
@@ -86,6 +89,28 @@ int main() {
 ```
 
 Every integrator has the same driver: `SolverStats integrate(f, t0, t1, x, observer)`. Here `x` is updated in place, and `observer(t, x)` is called at `t0` and after each accepted step.
+
+### Hamiltonian systems and stability (v0.2)
+
+A separable system H(q, p) = T(p) + V(q) provides `dT_dp`/`dV_dq`, or just `kinetic(p)`/`potential(q)` templated on the scalar type (the gradients then come from dual numbers). The state is `x = (q, p)`.
+
+```cpp
+struct Spring {                                        // H = p^2/2 + q^4/4
+    template <class T> T kinetic(const nds::Vec<T, 1>& p) const { return 0.5 * p[0] * p[0]; }
+    template <class T> T potential(const nds::Vec<T, 1>& q) const { return 0.25 * q[0] * q[0] * q[0] * q[0]; }
+};
+nds::State<2> x{1.0, 0.0};                             // (q, p)
+nds::ForestRuth4(0.01).integrate(Spring{}, 0.0, 1000.0, x);
+
+// Non-separable H (e.g. the double pendulum): use a Gauss-Legendre method on the ODE form.
+nds::State<4> y{1.57, 1.57, 0.0, 0.0};                 // (theta1, theta2, p1, p2)
+nds::GaussLegendre4(1e-3).integrate(nds::systems::DoublePendulum{}, 0.0, 100.0, y);
+
+// Equilibria and their type
+auto a = nds::analyze<3>(nds::systems::Lorenz{}, nds::State<3>{8.0, 8.0, 27.0});
+// a.point.x = (8.485.., 8.485.., 27), a.stability.type == EquilibriumType::SaddleFocus
+auto lambdas = nds::eigenvalues<3>(nds::jacobian<3>(nds::systems::Lorenz{}, 0.0, a.point.x)).values;
+```
 
 ---
 
@@ -145,6 +170,26 @@ J is the exact dual-number Jacobian, and the linear system is solved by LU with 
 
 ---
 
+### Symplectic integrators (v0.2)
+**Which method fits which system.** The explicit Störmer–Verlet scheme needs a separable Hamiltonian H = T(p) + V(q); for a general H it becomes implicit (Hairer, Lubich & Wanner 2003, §1 and §3.2). Forest–Ruth 4 is built from Verlet steps, so it has the same requirement. The double pendulum is **not** separable: with Δ = θ₁ − θ₂ its mass matrix M(θ) = [[(m₁+m₂)ℓ₁², m₂ℓ₁ℓ₂cos Δ], [m₂ℓ₁ℓ₂cos Δ, m₂ℓ₂²]] depends on the angles, so T = ½pᵀM(θ)⁻¹p depends on q too. For it the engine uses Gauss–Legendre methods, which are symplectic for any Hamiltonian.
+
+**Velocity Verlet** (kick–drift–kick), order 2, symmetric and symplectic (Hairer, Lubich & Wanner 2003, Thm 2.1, Thm 3.2):
+```
+p_{n+1/2} = p_n − (h/2) ∇V(q_n),   q_{n+1} = q_n + h ∇T(p_{n+1/2}),   p_{n+1} = p_{n+1/2} − (h/2) ∇V(q_{n+1})
+```
+∇V(q_{n+1}) is reused in the next step, so each step costs one force evaluation.
+
+**Forest–Ruth 4**: Φ_h = V(x₁h) ∘ V(x₀h) ∘ V(x₁h) with x₁ = 1/(2 − 2^{1/3}) ≈ 1.3512, x₀ = −2^{1/3}/(2 − 2^{1/3}) ≈ −1.7024 (Yoshida 1990, eq. 4.6, which agrees with Forest & Ruth 1990). The middle sub-step runs backwards in time. 3 force evaluations per step.
+
+**Gauss–Legendre s = 1, 2** (order 2s). s = 1 is the implicit midpoint rule y₁ = y₀ + h f(t + h/2, (y₀ + y₁)/2). s = 2 has c = ½ ∓ √3/6, A = [[¼, ¼ − √3/6], [¼ + √3/6, ¼]], b = (½, ½). The stage equations Zᵢ = h Σⱼ aᵢⱼ f(t + cⱼh, x + Zⱼ) are solved by full Newton with the exact dual-number Jacobian and a dense LU on the sN × sN system, to round-off level by default (`GaussNewtonParams::tol = 1e-14`). They satisfy the symplecticity condition bᵢaᵢⱼ + bⱼaⱼᵢ = bᵢbⱼ, which the tests check.
+
+**Fixed step only.** The bounded long-time energy error of symplectic methods, |H(yₙ) − H(y₀)| ≤ Ch² + C_N h^N t for t ≲ h^{−N}, is a constant-step result from backward error analysis (Hairer, Lubich & Wanner 2003, §4–5). Simple variable time steps destroy it (Calvo & Sanz-Serna 1993; Lee, Duncan & Levison 1997). So these integrators take a fixed `h`.
+
+### Eigenvalues and stability (v0.2)
+`eigenvalues<N>(A)` reduces A to Hessenberg form with Householder reflections, then runs the Francis implicit double-shift QR iteration until the matrix is in real Schur form. Exceptional shifts are applied every 10 sweeps without deflation. It returns all N eigenvalues sorted by real part, about 10N³ operations (Golub & Van Loan, *Matrix Computations*, 4th ed., ch. 7).
+
+`find_equilibrium` solves f(x*) = 0 by damped Newton with the exact Jacobian. `classify` counts eigenvalues of J(x*) with Re < 0, Re ≈ 0 and Re > 0, using |Re λ| ≤ 10⁻¹⁰·max(1, ‖J‖_F) as "zero". It then labels the point as a stable/unstable node or focus, a saddle or saddle-focus, or **non-hyperbolic**. A non-hyperbolic point has some Re λ = 0. If it also has an eigenvalue with Re λ > 0 it is reported as **unstable, non-hyperbolic**, because one such eigenvalue already makes the point unstable (the linearized instability theorem; e.g. [Kincl, Charles University lecture notes](https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf)). Otherwise the linearization cannot decide its stability (Hartman–Grobman; Strogatz 2015, ch. 6). Centres of Hamiltonian systems fall into that class.
+
 ## Numerical verification (`nds_tests`)
 
 Built with GCC 13.3, `-O3`, on a cloud Linux container. The observed order is p = log₂(e(h)/e(h/2)).
@@ -195,6 +240,27 @@ The f-evaluation count is exactly 2 + 6 × (attempted steps): one initial f, one
 
 **Stiffness.** For y' = −1000(y − cos t) − sin t with h = 0.05 (so hλ = −50), both implicit methods stay within 5e-3 of cos t at t = 5.
 
+
+**Symplectic methods (v0.2)**, harmonic oscillator, T = 10, same error measure:
+
+| h | Verlet | order | Forest–Ruth 4 | order | implicit midpoint | order |
+|---|---|---|---|---|---|---|
+| 0.2 | 1.449e-02 | – | 1.037e-03 | – | 3.313e-02 | – |
+| 0.1 | 3.617e-03 | 2.002 | 6.451e-05 | 4.006 | 8.321e-03 | 1.993 |
+| 0.05 | 9.039e-04 | 2.000 | 4.028e-06 | 4.001 | 2.083e-03 | 1.998 |
+| 0.025 | 2.259e-04 | 2.000 | 2.517e-07 | 4.000 | 5.208e-04 | 1.999 |
+| 0.0125 | 5.649e-05 | 2.000 | 1.573e-08 | 4.000 | 1.302e-04 | 1.999 |
+
+Gauss–Legendre 4 from h = 0.4: 3.522e-04, 2.217e-05, 1.388e-06, 8.679e-08, 5.425e-09 (observed orders 3.989, 3.997, 3.999, 3.999).
+
+Other v0.2 checks:
+- **Symmetry.** One step of +h followed by one of −h on the Kepler problem returns to the start within 1e-14 (Verlet, Forest–Ruth) and 1e-13 (Gauss methods).
+- **Bounded energy.** Over 10⁶ Verlet steps (h = 0.05) on the harmonic oscillator, the largest |ΔH| is 3.125e-04 in both the first and the last 10% of the run, so it does not grow.
+- **Quadratic invariants.** Implicit midpoint and Gauss–Legendre 4 keep the harmonic-oscillator energy within 1e-12 over 10⁴ steps.
+- **Double pendulum equations.** The hand-written Hamilton's equations match a dual-number gradient of H to 1e-12. The canonical and Lagrangian forms, integrated with DP45 at rtol 1e-12, agree to 1e-8 at t = 5.
+- **Eigenvalues.** Lorenz at the origin gives (−11 ± √1201)/2 and −8/3 to 1e-13 (relative). Companion matrices with known real and complex roots are recovered, as is a 5 × 5 cyclic permutation (all |λ| = 1). Random N × N matrices (N = 2, 3, 5, 8, 10; 50 each) satisfy Σλ = trace and Πλ = det.
+- **Equilibria.** Multi-start Newton finds exactly the three Lorenz equilibria. The labels are checked on Lorenz, Van der Pol, a damped oscillator, a saddle and the double pendulum. For the hanging double pendulum (m = ℓ = 1), the eigenvalues are ±i√(g(2 ∓ √2)), which matches a hand derivation to 1e-12.
+
 ---
 
 ## Benchmark: `lorenz_and_vanderpol`
@@ -214,7 +280,7 @@ What the run shows:
 - **Period.** Downward zero crossings of x in the Crank–Nicolson output are 807.63 apart. The leading-order relaxation-oscillation estimate (3 − 2 ln 2)μ gives 806.85 (S. H. Strogatz, *Nonlinear Dynamics and Chaos*, §7.5).
 - **Chaos.** The RK4 and DP45 Lorenz trajectories agree at first, then separate by more than 1 at t ≈ 18.4. Their tiny truncation-error differences are amplified exponentially. The trace of the exact Jacobian at x(T) is −13.666666666667 = −(σ + 1 + β), which confirms the constant phase-space contraction rate.
 
-Lorenz and Van der Pol are dissipative and have no conserved energy. Energy-drift benchmarks will arrive with the double pendulum and the symplectic integrators in v0.2.
+Lorenz and Van der Pol are dissipative and have no conserved energy. The energy benchmarks are in `energy_drift` below.
 
 ### CSV format
 `out/<system>_<solver>.csv` starts with one `#` comment line that records the run parameters, followed by:
@@ -227,12 +293,77 @@ Values are written with 17 significant digits so doubles round-trip exactly. `h`
 
 ---
 
+## Benchmark: `energy_drift` (v0.2)
+
+Command: `./energy_drift out`, then `python python/plot_v020.py out` for `energy_drift.png`. Same machine and caveat as above. The columns are the largest and the final relative energy error over the run, and the least-squares slope of that error against t ("drift per unit time"). Double pendulum: H₀ = 0 for this start, so errors are relative to E_ref = (m₁+m₂)gℓ₁ + m₂gℓ₂ = 29.43 instead.
+
+**Kepler**, e = 0.6, q₀ = (0.4, 0), p₀ = (0, 2), H₀ = −½, 1000 orbits (t = 2000π). These initial values follow the example in Hairer, Lubich & Wanner 2003, §1. I chose e = 0.6 myself because I could not read the paper's value in the copy I had.
+
+| solver | steps | force/f evals | max dE | final dE | drift / t | wall (ms) |
+|---|---|---|---|---|---|---|
+| Verlet, h = 0.01 | 628 319 | 628 320 | 7.41e-04 | 7.35e-04 | 1.5e-11 | 24 |
+| Forest–Ruth 4, h = 0.01 | 628 319 | 1 884 958 | 1.00e-06 | 4.82e-10 | −1.2e-15 | 54 |
+| implicit midpoint, h = 0.01 | 628 319 | 3 141 595 | 8.45e-04 | 8.44e-04 | −1.3e-11 | 239 |
+| Gauss–Legendre 4, h = 0.01 | 628 319 | 5 654 871 | 1.29e-08 | 8.44e-14 | 2.1e-17 | 766 |
+| RK4, h = 0.01 | 628 319 | 2 513 276 | 2.18e-05 | 2.18e-05 | 3.5e-09 | 36 |
+| DP45, rtol 1e-6 | 41 764 | 250 586 | 2.41e-02 | 2.41e-02 | 3.8e-06 | 11 |
+| DP45, rtol 1e-10 | 195 944 | 1 175 666 | 2.33e-07 | 2.33e-07 | 3.7e-11 | 40 |
+
+**Simple pendulum**, q₀ = 2 rad, p₀ = 0, t ∈ [0, 5·10⁴]:
+
+| solver | steps | f evals | max dE | final dE | drift / t | wall (ms) |
+|---|---|---|---|---|---|---|
+| Verlet, h = 0.05 | 1 000 000 | 1 000 001 | 1.63e-03 | 3.00e-07 | −3.6e-14 | 41 |
+| Forest–Ruth 4, h = 0.05 | 1 000 000 | 3 000 001 | 1.72e-06 | 1.35e-06 | −8.3e-16 | 90 |
+| RK4, h = 0.05 | 1 000 000 | 4 000 000 | 3.86e-04 | 3.86e-04 | 7.7e-09 | 89 |
+| DP45, rtol 1e-6 | 180 302 | 1 081 814 | 4.02e-02 | 4.02e-02 | 8.0e-07 | 45 |
+| DP45, rtol 1e-10 | 1 023 407 | 6 140 444 | 4.11e-06 | 4.11e-06 | 8.2e-11 | 210 |
+
+**Double pendulum**, m = ℓ = 1, g = 9.81, θ₀ = (π/2, π/2), p₀ = 0 (chaotic), t ∈ [0, 1000]:
+
+| solver | steps | f evals | Newton iters | max dE | final dE | drift / t | wall (ms) |
+|---|---|---|---|---|---|---|---|
+| implicit midpoint, h = 1e-3 | 1 000 000 | 4 197 704 | 2 197 704 | 2.70e-05 | 4.26e-07 | 2.0e-10 | 988 |
+| implicit midpoint, h = 1e-3, Newton tol 1e-8 | 1 000 000 | 4 000 000 | 2 000 000 | 2.70e-05 | 3.13e-07 | 9.7e-13 | 976 |
+| Gauss–Legendre 4, h = 1e-3 | 1 000 000 | 7 316 646 | 2 158 323 | 2.58e-10 | 1.14e-12 | 2.3e-15 | 2 235 |
+| RK4, h = 1e-3 | 1 000 000 | 4 000 000 | – | 2.12e-08 | 2.12e-08 | 2.1e-11 | 255 |
+| DP45, rtol 1e-6 | 27 261 | 163 568 | – | 1.62e-04 | 1.58e-04 | 1.5e-07 | 16 |
+| DP45, rtol 1e-10 | 139 391 | 836 348 | – | 1.92e-07 | 1.92e-07 | 1.9e-10 | 61 |
+| Crank–Nicolson (adaptive), rtol 1e-6 | 166 341 | 2 071 710 | 1 012 872 | 3.97e-03 | 3.96e-03 | 3.9e-06 | 438 |
+
+What the runs show:
+- **No secular drift for the symplectic methods.** Their energy error oscillates and the final value is at or below the maximum. On the pendulum, Verlet's error ends at 3.0e-07 after peaking at 1.6e-03, and its fitted drift is 5 orders of magnitude smaller than RK4's. For every non-symplectic run, the final error is essentially the maximum: the error only grows.
+- **Order still matters over these horizons.** At the same step, a 4th-order non-symplectic method can beat a 2nd-order symplectic one on absolute error. On the double pendulum over t = 1000, RK4 (2.1e-08) is ahead of implicit midpoint (2.7e-05). The symplectic advantage is that the error does not accumulate. RK4's error grows with t, so the comparison should eventually flip on long enough runs, but I have not run long enough to observe the crossover. At equal order, Gauss–Legendre 4 beats RK4 by about 80× on the double pendulum and about 1700× on Kepler. It costs about 9× (double pendulum) to 21× (Kepler) the wall time of RK4.
+- **Kepler, implicit midpoint.** The final error equals the maximum (8.4e-04), but the fitted drift is −1.3e-11 per unit time. The error stays on a plateau set by the pericentre passages and does not grow.
+- **Loose Newton tolerance.** Stopping Newton at 1e-8 instead of round-off made no visible difference to the double pendulum energy over t = 1000. The error is dominated by the h² term at this step. I have not tested longer runs or larger tolerances.
+- **Adaptive non-symplectic methods.** DP45 and adaptive Crank–Nicolson show the steady growth expected of methods without structure preservation.
+
+## Demo: `stability_demo` (v0.2)
+
+`./stability_demo out` prints each equilibrium, its eigenvalues and its type, and writes `out/stability.csv`:
+
+| system | equilibrium | eigenvalues | type |
+|---|---|---|---|
+| Lorenz (σ=10, ρ=28, β=8/3) | origin | 11.8277, −2.6667, −22.8277 | saddle |
+| Lorenz | (±8.4853, ±8.4853, 27) | 0.0940 ± 10.1945i, −13.8546 | saddle-focus (ρ = 28 > ρ_H = 24.7368) |
+| Van der Pol μ = 500 | origin | 499.998, 0.0020 | unstable node |
+| Van der Pol μ = 1 | origin | 0.5 ± 0.8660i | unstable focus |
+| double pendulum | (0, 0) | ±2.3972i, ±5.7874i | non-hyperbolic (centre) |
+| double pendulum | (0, π), (π, 0) | ±3.7247, ±3.7247i | unstable, non-hyperbolic (λ = +3.7247 > 0) |
+| double pendulum | (π, π) | ±5.7874, ±2.3972 | saddle |
+
+The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, ch. 9.
+
+---
+
 ## Repository layout
 ```
-include/nds/   autodiff.hpp integrators.hpp linalg.hpp io.hpp systems.hpp types.hpp nds.hpp
-examples/      lorenz_and_vanderpol.cpp
+include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp stability.hpp
+               io.hpp systems.hpp types.hpp nds.hpp
+examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
-python/        plot_v010.py
+               test_symplectic.cpp test_eigen.cpp test_stability.cpp
+python/        plot_v010.py plot_v020.py
 docs/          DESIGN_RATIONALE.md
 cmake/         CompilerWarnings.cmake
 ```
@@ -246,6 +377,13 @@ cmake/         CompilerWarnings.cmake
 - A. Griewank, A. Walther, *Evaluating Derivatives*, 2nd ed., SIAM, 2008.
 - E. N. Lorenz, "Deterministic nonperiodic flow," *J. Atmos. Sci.* 20, 130–141, 1963.
 - S. H. Strogatz, *Nonlinear Dynamics and Chaos*, 2nd ed., Westview Press, 2015.
+- E. Hairer, C. Lubich, G. Wanner, "Geometric numerical integration illustrated by the Störmer–Verlet method," *Acta Numerica* 12, 399–450, 2003. doi:10.1017/S0962492902000144
+- E. Hairer, C. Lubich, G. Wanner, *Geometric Numerical Integration*, 2nd ed., Springer, 2006.
+- H. Yoshida, "Construction of higher order symplectic integrators," *Phys. Lett. A* 150, 262–268, 1990.
+- E. Forest, R. D. Ruth, "Fourth-order symplectic integration," *Physica D* 43, 105, 1990.
+- M. P. Calvo, J. M. Sanz-Serna, "The development of variable-step symplectic integrators, with application to the two-body problem," *SIAM J. Sci. Comput.* 14, 936, 1993.
+- M. H. Lee, M. J. Duncan, H. F. Levison, "Variable timestep integrators for long-term orbital integrations," 1997. arXiv:astro-ph/9703117
+- G. H. Golub, C. F. Van Loan, *Matrix Computations*, 4th ed., Johns Hopkins, 2013.
 
 ## License
 MIT. See `LICENSE`.

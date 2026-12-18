@@ -1,6 +1,6 @@
-# Design Rationale — NDS Engine v0.1.0
+# Design Rationale — NDS Engine v0.1.0 and v0.2.0
 
-This document explains why the v0.1.0 engine is built the way it is. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability). Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
@@ -386,6 +386,40 @@ From the CSV output (*derived*, same NumPy script): downward zero crossings of $
 
 ---
 
+## 5. v0.2.0 additions
+
+Measured values in this section come from `nds_tests` and `energy_drift out`, built with the same `gcc-release` preset on the same kind of container, at the v0.2 branch head. The approved plan is in the project files (`plans/v0.2.0-plan.md`, decisions V1–V9).
+
+### ADR-6: Gauss–Legendre (implicit) for the double pendulum, Verlet/Forest–Ruth for separable systems
+- **Context.** The roadmap asked for Verlet and Ruth-4 on the double pendulum. Explicit Störmer–Verlet needs $H = T(p) + V(q)$ (Hairer, Lubich & Wanner, *Acta Numerica* 2003, §1, §3.2). For the double pendulum $T = \tfrac12 p^\top M(\theta)^{-1} p$ with $M_{12} = m_2\ell_1\ell_2\cos(\theta_1-\theta_2)$, so $H$ is not separable.
+- **Decision.** Verlet and Forest–Ruth 4 are benchmarked on Kepler and the simple pendulum. The double pendulum uses `GaussLegendre<1>` (implicit midpoint) and `GaussLegendre<2>`. Both are symplectic for any $H$, since they satisfy $b_i a_{ij} + b_j a_{ji} = b_i b_j$ (checked in `test_symplectic.cpp`).
+- **Rejected.** Tao's explicit extended-phase-space method (*Phys. Rev. E* 94, 2016): its error bound is proved for integrable systems only, and the double pendulum is chaotic. A constrained Cartesian formulation would need a constraint solver.
+- **Consequence.** One implementation covers both Gauss methods. It reuses the dual-number Jacobian and `linalg::lu_factor` on the $sN \times sN$ stage system. The cost is about 4× RK4 (implicit midpoint) and about 9× RK4 (GL4) in wall time on the double pendulum.
+
+### ADR-7: Fixed step for all symplectic methods
+The bounded energy error is a constant-step result (*Acta Numerica* 2003, §4–5). Calvo & Sanz-Serna (1993) and Lee, Duncan & Levison (1997) report that naive variable steps destroy it. So the symplectic integrators take a fixed `h` and use the same grid rule as `RK4`: $n = \lceil |t_1-t_0|/h \rceil$ equal steps that land exactly on $t_1$.
+
+### ADR-8: Newton to round-off in the Gauss methods
+`GaussNewtonParams::tol = 1e-14`, relative to $1 + \|x\|_\infty$. Iteration also stops when the update stops shrinking while it is already below $10^{-10}$ (round-off stagnation). I chose this because a symplectic method's properties hold for the exact solution of its stage equations. In the double pendulum benchmark, a looser tolerance (1e-8) gave the same maximum energy error, 2.70e-05, over $t \le 1000$. So the tight default costs about 10% more Newton iterations (2 197 704 vs 2 000 000) with no measured gain at this horizon. I kept the tight default because I have not measured longer horizons.
+
+### ADR-9: Own Hessenberg + Francis QR instead of a dependency
+The library already owns its LU. Eigenvalues of $N \le 10$ Jacobians are cheap, about $10N^3$ operations, and the code is about 240 lines. Eigenvectors are not computed (decision V6). The plan allowed Eigen as a test-only oracle (V7). I did not add it: the tests use analytic spectra, companion matrices with known roots and trace/determinant identities, so `nds_tests` keeps Catch2 as its only download.
+
+### ADR-10: Classification tolerance
+An eigenvalue counts as having zero real part when $|\mathrm{Re}\,\lambda| \le 10^{-10}\max(1, \|J\|_F)$. On the hanging double pendulum, the computed real parts are at most $5.8\times10^{-15}$ in magnitude against $\|J\|_F \approx 22.1$, so the point is correctly reported as non-hyperbolic. Any truly hyperbolic eigenvalue in the tests is at least $2\times10^{-3}$ (Van der Pol, $\mu = 500$: 0.0020000), which is far above the bound.
+
+A non-hyperbolic point that also has an eigenvalue with $\mathrm{Re}\,\lambda > 0$ is labelled `NonHyperbolicUnstable` ("unstable, non-hyperbolic"), not "inconclusive". One eigenvalue with positive real part already makes the equilibrium unstable, whatever the others are (the linearized instability theorem; e.g. O. Kincl, [lecture notes, Charles University](https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf)). The double pendulum's $(0,\pi)$ and $(\pi,0)$ equilibria are this case ($\pm 3.7247$, $\pm 3.7247i$). The label "inconclusive" is kept only when no eigenvalue has $\mathrm{Re} > 0$, as at the hanging position. This was found during the MSVC verification run of v0.2.
+
+### 5.1 Edge cases (v0.2)
+- **$H_0 = 0$.** The double pendulum start $\theta = (\pi/2, \pi/2)$, $p = 0$ has $H_0 = 0$, so $|H - H_0|/|H_0|$ is undefined. `energy_drift` divides by $E_{\mathrm{ref}} = (m_1+m_2)g\ell_1 + m_2 g \ell_2$ for that system.
+- **$N = 1, 2$ in `eigenvalues`.** These are handled without the Francis sweep (`if constexpr`), so no out-of-range indices are instantiated.
+- **QR non-convergence.** After 60 sweeps without deflation, `converged = false` and the missing values are NaN, so they cannot be mistaken for eigenvalues. Exceptional shifts every 10 sweeps handle the classic cycling case. The 5 × 5 cyclic permutation test converges.
+- **Newton failure in Gauss steps.** `step` returns false, `x` is left untouched, and `integrate` stops with `success = false`. There is no step-size retry, because the step is fixed (ADR-7).
+- **Equilibrium search from a bad guess.** Backtracking halves λ up to 30 times. If $\|f\|$ still does not decrease, the result is marked `converged` only if $\|f\|$ is already within $10^3\,$ftol. `analyze_all` drops non-converged starts and merges duplicates closer than 1e-6.
+
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -402,6 +436,13 @@ Cited as in the repository README. I did not re-open these for this document, so
 - G. H. Golub, C. F. Van Loan, *Matrix Computations*, ch. 3 (cited in `linalg.hpp`).
 - E. N. Lorenz, "Deterministic nonperiodic flow," *J. Atmos. Sci.* 20, 130–141, 1963.
 - S. H. Strogatz, *Nonlinear Dynamics and Chaos*, 2nd ed., Westview Press, 2015.
+
+Added for v0.2 (checked online for the v0.2 plan; see `plans/v0.2.0-plan.md` for links):
+- E. Hairer, C. Lubich, G. Wanner, "Geometric numerical integration illustrated by the Störmer–Verlet method," *Acta Numerica* 12, 399–450, 2003.
+- H. Yoshida, "Construction of higher order symplectic integrators," *Phys. Lett. A* 150, 262–268, 1990 (eqs. 2.11, 4.6).
+- M. Tao, "Explicit symplectic approximation of nonseparable Hamiltonians," *Phys. Rev. E* 94, 043303, 2016.
+- M. P. Calvo, J. M. Sanz-Serna, *SIAM J. Sci. Comput.* 14, 936, 1993; M. H. Lee, M. J. Duncan, H. F. Levison, arXiv:astro-ph/9703117, 1997.
+- Stanford CME 335, lecture 5 (QR algorithm cost).
 
 Added here, title confirmed but text not re-read:
 - C. T. Kelley, *Solving Nonlinear Equations with Newton's Method*, SIAM, 2003, §1.6 "Global convergence and the Armijo rule".
