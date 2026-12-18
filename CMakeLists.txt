@@ -79,3 +79,65 @@ if(NDS_BUILD_APPS)
   target_link_libraries(nds_run PRIVATE nds::nds)
   nds_set_project_options(nds_run)
 endif()
+
+# ---- NDS Studio GUI (v0.3): Dear ImGui + ImPlot + GLFW/OpenGL 3 --------------
+option(NDS_BUILD_STUDIO "Build the NDS Studio GUI (fetches Dear ImGui, ImPlot, GLFW)" OFF)
+if(NDS_BUILD_STUDIO)
+  include(FetchContent)
+  FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.93.1
+    GIT_SHALLOW    TRUE)
+  FetchContent_Declare(implot
+    GIT_REPOSITORY https://github.com/epezent/implot.git
+    GIT_TAG        v1.1
+    GIT_SHALLOW    TRUE)
+  FetchContent_Declare(glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG        3.4
+    GIT_SHALLOW    TRUE)
+  set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND  OFF CACHE BOOL "" FORCE)   # X11 only on Linux: fewer build dependencies
+  FetchContent_MakeAvailable(imgui implot glfw)
+  find_package(OpenGL REQUIRED)
+
+  # Dear ImGui + ImPlot as one static library (neither ships a CMake build)
+  add_library(nds_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_null.cpp
+    ${implot_SOURCE_DIR}/implot.cpp
+    ${implot_SOURCE_DIR}/implot_items.cpp)
+  target_include_directories(nds_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${implot_SOURCE_DIR})
+  target_compile_features(nds_imgui PUBLIC cxx_std_20)
+  # 32-bit draw indices: dense plots can exceed 64k vertices (ImPlot README recommendation)
+  target_compile_definitions(nds_imgui PUBLIC ImDrawIdx=unsigned\ int)
+
+  add_library(nds_studio_ui STATIC apps/studio/studio.cpp)
+  target_link_libraries(nds_studio_ui PUBLIC nds::nds nds_imgui)
+  target_include_directories(nds_studio_ui PUBLIC apps/studio)
+  nds_set_project_options(nds_studio_ui)
+
+  add_executable(nds_studio apps/studio/main.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+  target_link_libraries(nds_studio PRIVATE nds_studio_ui glfw OpenGL::GL)
+  if(WIN32)
+    set_target_properties(nds_studio PROPERTIES WIN32_EXECUTABLE ON)   # no console window
+    if(MSVC)
+      target_link_options(nds_studio PRIVATE /ENTRY:mainCRTStartup)
+    endif()
+  endif()
+
+  add_executable(nds_studio_smoke apps/studio/smoke_test.cpp)
+  target_link_libraries(nds_studio_smoke PRIVATE nds_studio_ui)
+  if(NDS_BUILD_TESTS)
+    add_test(NAME nds_studio_smoke COMMAND nds_studio_smoke)
+  endif()
+endif()
