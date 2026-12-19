@@ -145,6 +145,7 @@ struct RuntimeSectionResult {
     std::vector<double> t;
     std::vector<std::vector<double>> x;
     std::vector<double> x_end;       ///< state of the main integration when it stopped
+    double t_end = 0.0;              ///< and its time
     double period = 0.0;             ///< stroboscopic period actually used
     SolverStats stats;
     std::size_t extra_f_evals = 0;
@@ -184,7 +185,7 @@ RuntimeSectionResult section_n(const expr::Model& m, const RunConfig& c, const s
             out.t.push_back(p.t);
             out.x.emplace_back(p.x.begin(), p.x.end());
         }
-        if (!r.points.empty()) out.x_end = out.x.back();
+        if (!r.points.empty()) { out.x_end = out.x.back(); out.t_end = r.points.back().t; }
         out.period = period;
         return out;
     }
@@ -200,10 +201,12 @@ RuntimeSectionResult section_n(const expr::Model& m, const RunConfig& c, const s
     }
     chaos::SectionDetector<N, RuntimeSystem<N>> det(f, sec, so, c.t0, !m.depends_on_time());
     State<N> last = x;
+    double t_last = c.t0;
     std::size_t calls = 0;
     const double span = so.t_max;
     auto obs = [&](double t, const State<N>& xs) {
         last = xs;
+        t_last = t;
         ++calls;
         if (det(t, xs)) throw chaos::detail::SectionStop{};
         if (progress) {
@@ -234,6 +237,7 @@ RuntimeSectionResult section_n(const expr::Model& m, const RunConfig& c, const s
         out.x.emplace_back(p.x.begin(), p.x.end());
     }
     out.x_end.assign(last.begin(), last.end());
+    out.t_end = t_last;
     return out;
 }
 
@@ -315,7 +319,9 @@ struct RuntimeSweepResult {
 };
 
 /// Sweep one parameter of the model `source`: for each value, recompile, sample the attractor
-/// with `section` after the transient, and optionally compute lambda_1.
+/// with `section` after the transient, and optionally compute lambda_1, continuing from the
+/// state where the sampling stopped (so both describe the same attractor when several coexist;
+/// cfg.lyap.t_transient is applied again from there).
 inline RuntimeSweepResult bifurcation(std::string_view source, const RuntimeSweepConfig& cfg) {
     RuntimeSweepResult out;
     const auto start = std::chrono::steady_clock::now();
@@ -348,7 +354,9 @@ inline RuntimeSweepResult bifurcation(std::string_view source, const RuntimeSwee
         sp.stats = sec.stats;
         sp.x_end = sec.x_end;
         if (cfg.lyapunov1) {
-            const auto l = lyapunov(m, xs, cfg.run.t0, false, cfg.lyap);
+            // continue from where the sampling stopped, so lambda_1 describes the same attractor
+            const bool cont = sec.x_end.size() == xs.size();
+            const auto l = lyapunov(m, cont ? sec.x_end : xs, cont ? sec.t_end : cfg.run.t0, false, cfg.lyap);
             if (!l.error.empty()) throw std::runtime_error(l.error);
             if (l.success && !l.exponents.empty()) { sp.lambda1 = l.exponents[0]; sp.has_lambda1 = true; }
         }
