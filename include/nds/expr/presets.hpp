@@ -16,7 +16,7 @@ struct Preset {
     double t1;                 ///< suggested end time
 };
 
-inline constexpr std::array<Preset, 7> presets{{
+inline constexpr std::array<Preset, 9> presets{{
     {"lorenz", "Lorenz attractor", R"(# Lorenz (1963): chaotic attractor
 param sigma = 10, rho = 28, beta = 8/3
 x' = sigma*(y - x)
@@ -74,6 +74,23 @@ y' = x + a*y
 z' = b + z*(x - c)
 init x = 1, y = 1, z = 1
 )", "dp45", 200.0},
+    {"duffing_pd", "Duffing, period doubling (v0.4 benchmark)", R"(# Duffing x'' + d x' + a x + b x^3 = gam cos(w t), benchmark set of NDS v0.4:
+# d = 0.1, a = -1, b = 1, w = 1.4, gam swept 0.30 .. 0.35 (Brown University APMA 0340 notes:
+# period 4 at gam = 0.338, strange attractor at gam = 0.35). Stroboscopic period: 2*pi/w
+param d = 0.1, a = -1, b = 1, gam = 0.35, w = 1.4
+x' = v
+v' = -d*v - a*x - b*x^3 + gam*cos(w*t)
+init x = 1, v = 0
+)", "dp45", 2000.0},
+    {"henon_heiles", "Henon-Heiles (E = 1/8)", R"(# Henon & Heiles (1964): H = (px^2 + py^2)/2 + (x^2 + y^2)/2 + x^2 y - y^3/3
+# Partitioned, so Verlet / Forest-Ruth apply. px(0) is chosen so that H = E; section: x = 0 upwards
+param E = 1/8, y0 = 0.1
+x' = px
+y' = py
+px' = -x - 2*x*y
+py' = -y - x^2 + y^2
+init x = 0, y = y0, px = sqrt(2*E - y0^2 + 2*y0^3/3), py = 0
+)", "dp45", 2000.0},
 }};
 
 inline const Preset* find_preset(std::string_view name) {
