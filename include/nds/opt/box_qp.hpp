@@ -177,7 +177,7 @@ BoxQPResult<M> box_qp(const Matrix<M>& H, const Vec<double, M>& g, const Vec<dou
 
         // projected Armijo line search (Eqs. 18-19)
         double step = 1.0;
-        Vec<double, M> xc;
+        Vec<double, M> xc{};
         double vc = 0.0;
         bool found = false;
         while (step >= opt.min_step) {
