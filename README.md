@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. A small Python script plots the CSV output.
 
-**Version 0.3.0** adds **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.4.0** adds chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -15,11 +15,14 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `symplectic.hpp`: Velocity Verlet, Forest–Ruth 4 (separable H), Gauss–Legendre 2 and 4 (implicit midpoint, order-4 Gauss; any H) | v0.2.0 |
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
-| `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian) | v0.1.0 / v0.2.0 |
-| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 7 example models | v0.3.0 |
+| `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing | v0.1.0 / v0.2.0 / v0.4.0 |
+| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 9 example models | v0.3.0 / v0.4.0 |
 | `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
 | `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot) | v0.3.0 |
-| `chaos.hpp`: Benettin Lyapunov exponent, Poincaré sections, OpenMP bifurcation sweeps | planned v0.4 |
+| `chaos/lyapunov.hpp`: Lyapunov spectrum (discrete QR, Gram–Schmidt twice), batch-means standard error, Kaplan–Yorke dimension | v0.4.0 |
+| `chaos/poincare.hpp`: Poincaré sections (plane, maxima, minima, stroboscopic) with Hénon's crossing step | v0.4.0 |
+| `chaos/bifurcation.hpp`: OpenMP parameter sweeps, deterministic for any thread count | v0.4.0 |
+| `runtime_chaos.hpp`: the three tools on typed-in models, with progress and cancel | v0.4.0 |
 | `trajectory_opt.hpp`: iLQR | planned v0.5 |
 
 ---
@@ -137,7 +140,22 @@ cmake --preset msvc-studio
 cmake --build --preset msvc-studio
 .\build\msvc-studio\Release\nds_studio.exe
 ```
-On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--run`, `--tab 0..3`, `--equilibrium`, `--size WxH`, `--screenshot FILE.ppm`.
+On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--param NAME=VALUE`, `--rtol`, `--atol`, `--run`, `--tab 0..6`, `--equilibrium`, `--lyapunov`, `--lyap1`, `--section`, `--sweep`, `--sweep-n N`, `--size WxH`, `--screenshot FILE.ppm`.
+
+### Chaos tabs (v0.4)
+
+Three more tabs work on whatever model is in the editor. Each job runs on the worker thread with a progress bar and **Cancel**.
+- **Lyapunov**: the full spectrum (or only λ₁) with batch-means standard errors, their sum, the Kaplan–Yorke dimension, the orthogonality error of the vectors, and the running estimate of each exponent against averaging time.
+- **Poincaré**: pick a plane (a state = value, with direction), the maxima or minima of a state, or stroboscopic sampling every period (an expression such as `2*pi/w`). Points are plotted for any two states and can be exported as CSV.
+- **Bifurcation**: sweep one parameter between min and max. Each value restarts from the initial state, discards a transient, and records section points, optionally with λ₁ under the diagram. Clicking a column opens that parameter value in the other tabs.
+
+![NDS Studio: Duffing bifurcation diagram with λ₁](docs/images/studio-duffing-bifurcation.png)
+
+![NDS Studio: Hénon–Heiles section](docs/images/studio-henon-heiles-section.png)
+
+![NDS Studio: Lorenz Lyapunov spectrum](docs/images/studio-lorenz-lyapunov.png)
+
+The two new examples are `duffing_pd`, the Duffing benchmark set (δ = 0.1, α = −1, β = 1, ω = 1.4, from the Brown APMA 0340 notes), and `henon_heiles` (E = 1/8; Hénon & Heiles 1964). In the screenshot, y0 = −0.1 gives a chaotic orbit (λ₁ ≈ 0.057 measured over T = 10⁴), while the default y0 = 0.1 gives a regular one (λ₁ ≈ 0.0014 over the same T, still decaying).
 
 ### The model language
 ```
@@ -165,7 +183,16 @@ nds_run --preset kepler --solver fr4 --h 0.01 --t1 100
 nds_run model.ode --solver dp45 --rtol 1e-8 --atol 1e-10 --param rho=99.96 --out traj.csv
 nds_run --preset lorenz --equilibrium 8,8,27
 nds_run model.ode --check            # compile only: states, parameters, warnings
+# v0.4 chaos tools
+nds_run --preset lorenz --lyapunov full --transient 100 --average 10000
+nds_run --preset lorenz --maxima z --points 2000 --out zmax.csv
+nds_run --preset henon_heiles --param y0=-0.1 --section x=0:up --points 5000 --out hh.csv
+nds_run --preset duffing_pd --strobe "2*pi/w" --transient 4488 --points 64 \
+        --sweep gam=0.30:0.35:200 --lyap1 --threads 4 --out sweep.csv
 ```
+Other chaos flags: `--lyapunov max`, `--tau` (time between re-orthonormalizations), `--minima VAR`, `--t-max`, and `--follow`, which starts each sweep value from the previous value's final state instead of restarting (not deterministic across thread counts, so it runs serially).
+
+`nds_run --preset lorenz --lyapunov full --transient 100 --average 10000` prints λ = 0.905778 ± 1.4e-3, −0.000151 ± 2.0e-4, −14.572294 ± 1.4e-3, a sum of −13.6666666216 (the trace is −(σ + 1 + β) = −13.6667) and D_KY = 2.06215, in 4.45 s with GCC 13.3. Sprott's published values are 0.90563, 0, −14.57219 and D_KY = 2.06215.
 `nds_run --preset lorenz --rtol 1e-8 --atol 1e-10` takes 5483 accepted and 35 rejected steps with 33110 f evaluations, the same counts as the compiled `nds::systems::Lorenz` in v0.1.0. The test `test_expr.cpp` checks that the two trajectories are identical.
 
 ---
@@ -246,6 +273,26 @@ p_{n+1/2} = p_n − (h/2) ∇V(q_n),   q_{n+1} = q_n + h ∇T(p_{n+1/2}),   p_{n
 
 `find_equilibrium` solves f(x*) = 0 by damped Newton with the exact Jacobian. `classify` counts eigenvalues of J(x*) with Re < 0, Re ≈ 0 and Re > 0, using |Re λ| ≤ 10⁻¹⁰·max(1, ‖J‖_F) as "zero". It then labels the point as a stable/unstable node or focus, a saddle or saddle-focus, or **non-hyperbolic**. A non-hyperbolic point has some Re λ = 0. If it also has an eigenvalue with Re λ > 0 it is reported as **unstable, non-hyperbolic**, because one such eigenvalue already makes the point unstable (the linearized instability theorem; e.g. [Kincl, Charles University lecture notes](https://www.karlin.mff.cuni.cz/~prazak/uceni/Odr1/Prednaska/LinNestabilita.pdf)). Otherwise the linearization cannot decide its stability (Hartman–Grobman; Strogatz 2015, ch. 6). Centres of Hamiltonian systems fall into that class.
 
+### Lyapunov exponents, Poincaré sections and sweeps (v0.4)
+
+**Lyapunov spectrum.** The orbit is integrated together with K deviation vectors, w_j' = J(t, x) w_j (K = N for the full spectrum, K = 1 for λ₁). Every τ time units the vectors are orthonormalized by Gram–Schmidt, W = QR, and after m renormalizations
+
+```
+λ_j ≈ (1 / (m τ)) Σ_{i=1..m} ln r_jj^(i)
+```
+
+(Benettin et al. 1980; Skokos 2010, §6, eqs. 76 and 79). J w_j is one forward-mode dual-number sweep seeded with w_j, so the Jacobian is never formed. The augmented system of N(K+1) states is integrated with DP45 (or RK4 at fixed h), the step size is carried over from one renormalization interval to the next, and an initial transient is discarded before averaging. Gram–Schmidt is the modified form applied twice; Geist, Parlitz & Lauterborn (1990, §6) found the choice among discrete-QR variants not critical for flows. The standard error is from batch means: the averaging run is split into 10 blocks, and the spread of the block estimates is divided by √10. The Kaplan–Yorke dimension is D_KY = k + (λ₁ + … + λ_k)/|λ_{k+1}|, where k is the largest index with λ₁ + … + λ_k ≥ 0 (Skokos 2010).
+
+**Poincaré sections.** A crossing of the section g(x) = 0 is detected as a sign change of g between two accepted steps. It is then located with Hénon's (1982) trick: with s = g as the independent variable,
+
+```
+dx/ds = f / (dg/dt),     dt/ds = 1 / (dg/dt),
+```
+
+so one Runge–Kutta step of size −g(x_a) from the start of the step lands on g = 0. The engine takes one Dormand–Prince 5th-order step in s, repeated at most 3 times while |g| > 10⁻¹³(1 + |c|). This is done on the side, so the main integration keeps its own step sequence. For a hyperplane g = n·x − c and dg/dt = n·f. For the maxima or minima of state i, g = f_i and dg/dt = (J f)_i + ∂f_i/∂t, the first term from one dual sweep and the second by a central difference when the model uses t; maxima are the downward crossings of g, as in Lorenz's (1963, §7) map of successive maxima of z. A stroboscopic section integrates period by period and lands exactly on t₀ + mT.
+
+**Bifurcation sweeps.** Each parameter value is an independent job: the model is compiled with that value, integrated from the same initial state through the transient, and its section points (and optionally λ₁) are stored in the slot for that index. The loop is `#pragma omp parallel for schedule(dynamic)` over a signed index, which MSVC's OpenMP 2.0 accepts. Because no job reads another's result, the output is bit-identical for any number of threads.
+
 ## Numerical verification (`nds_tests`)
 
 Built with GCC 13.3, `-O3`, on a cloud Linux container. The observed order is p = log₂(e(h)/e(h/2)).
@@ -316,6 +363,13 @@ Other v0.2 checks:
 - **Double pendulum equations.** The hand-written Hamilton's equations match a dual-number gradient of H to 1e-12. The canonical and Lagrangian forms, integrated with DP45 at rtol 1e-12, agree to 1e-8 at t = 5.
 - **Eigenvalues.** Lorenz at the origin gives (−11 ± √1201)/2 and −8/3 to 1e-13 (relative). Companion matrices with known real and complex roots are recovered, as is a 5 × 5 cyclic permutation (all |λ| = 1). Random N × N matrices (N = 2, 3, 5, 8, 10; 50 each) satisfy Σλ = trace and Πλ = det.
 - **Equilibria.** Multi-start Newton finds exactly the three Lorenz equilibria. The labels are checked on Lorenz, Van der Pol, a damped oscillator, a saddle and the double pendulum. For the hanging double pendulum (m = ℓ = 1), the eigenvalues are ±i√(g(2 ∓ √2)), which matches a hand derivation to 1e-12.
+
+Chaos checks (v0.4), in `test_lyapunov.cpp`, `test_poincare.cpp` and `test_bifurcation.cpp`:
+- **Lorenz spectrum.** Over T = 10⁴ after a transient of 100: λ = 0.905778, −0.000151, −14.572294 (standard errors 1.4e-3, 2.0e-4, 1.4e-3) against Sprott's 0.90563, 0, −14.57219. The sum is −13.6666666216, the trace −(σ + 1 + β) = −13.6667, and D_KY = 2.06215 equals Sprott's. The same model typed into the model language gives bit-identical exponents.
+- **Sum rule.** The exponents of a flow add up to the time average of the divergence of f (Skokos 2010). For the Duffing oscillator that is −δ: at γ = 0.338 the spectrum is −0.050100, −0.049900 with sum −0.1000000000, and over the 1000-value sweep below max |λ₁ + λ₂ + δ| = 1.22e-11.
+- **Known zeros and decay.** The harmonic oscillator (a rotation) gives |λ| < 1e-9. On the pendulum's regular orbit λ₁ decays like 1/T: 0.0320, 0.00607, 0.000825 at T = 10², 10³, 10⁴. After every renormalization max |QᵀQ − I| is about 5e-16.
+- **Sections.** On the harmonic oscillator, 20 crossings of x = 0 land at t = 3π/2 + 2πm within 1e-11 with |v| − 1 ≈ 1.1e-11, and maxima and minima of x = sin t are found at π/2 + 2πm and 3π/2 with |x| = 1 within 1e-11. Strobe points of a forced linear oscillator match the analytic steady state to 1e-9. Lorenz maxima of z satisfy z' = xy − βz = 0 to 1e-9. Hénon–Heiles crossings with fixed-step Forest–Ruth keep H = 1/8 within 1e-7. Hénon's step is at least 100× more accurate than linear interpolation.
+- **Determinism.** A sweep gives bit-identical output on 1 and 4 threads (GCC) and on 1 to 20 threads (MSVC).
 
 ---
 
@@ -394,6 +448,49 @@ What the runs show:
 - **Loose Newton tolerance.** Stopping Newton at 1e-8 instead of round-off made no visible difference to the double pendulum energy over t = 1000. The error is dominated by the h² term at this step. I have not tested longer runs or larger tolerances.
 - **Adaptive non-symplectic methods.** DP45 and adaptive Crank–Nicolson show the steady growth expected of methods without structure preservation.
 
+## Benchmark: `duffing_chaos` (v0.4)
+
+The forced Duffing oscillator x'' + δx' + αx + βx³ = γ cos ωt with δ = 0.1, α = −1, β = 1, ω = 1.4 (the parameter set of the Brown APMA 0340 Duffing notes) goes through period doubling into chaos as γ rises from 0.30 to 0.35. `./duffing_chaos out` (or `--quick`) does four things.
+
+**1. Bifurcation diagram with λ₁.** 1000 values of γ in [0.30, 0.35]. Each value discards 1000 forcing periods T = 2π/ω, then records 200 stroboscopic points and, from the same state, the full spectrum over 2000 periods (DP45, rtol 1e-10, atol 1e-12). A value is called periodic when its 200 points, rounded to 1e-6, take at most 50 distinct values.
+
+| | GCC 13.3, 4 threads (cloud) | MSVC 19.44, 20 threads (i7-12700H) |
+|---|---|---|
+| sweep wall time | 25.3 s | 14.5 s |
+| periodic / aperiodic values | 789 / 211 | |
+| values with λ₁ > 0 | 196 | |
+| max \|λ₁ + λ₂ + δ\| | 1.22e-11 | |
+| sign disagreements (periodic with λ₁ > 3 se, or aperiodic with λ₁ < −3 se) | 11 | 9 |
+
+All disagreements on both compilers are aperiodic-looking values with λ₁ < 0: none has a positive exponent on a periodic orbit. On GCC, 9 of the 11 have |λ₁| < 0.007, which points to slow convergence near a bifurcation. The other two, γ = 0.33413 (103 distinct points, λ₁ = −0.0465) and γ = 0.33874 (200 distinct points, λ₁ = −0.0437), look like long transients onto a periodic window; I have not checked that with longer runs. At γ = 0.338 the sweep finds a period-4 orbit (4 points, λ₁ = −0.04999), and at γ = 0.35 a chaotic one (200 distinct points, λ₁ = 0.12393). The blank cells were not printed by the MSVC run I recorded.
+
+**2–3. Sections.** 10 000 strobe points each at γ = 0.338 (4 distinct points, 276 ms) and γ = 0.35 (10 000 distinct points, 280 ms) on GCC.
+
+**4. Crossing accuracy.** Upward crossings of x = 1 at the periodic γ = 0.30, starting on the attractor after 500 periods, compared over 20 crossings with an rtol 1e-13 reference. Hénon's step against plain linear interpolation between the two steps:
+
+| rtol | Hénon \|Δv\| | linear \|Δv\| | Hénon \|Δt\| | linear \|Δt\| |
+|---|---|---|---|---|
+| 1e-6 | 5.91e-7 | 6.66e-3 | 9.10e-7 | 8.78e-4 |
+| 1e-8 | 3.23e-9 | 8.68e-4 | 6.59e-9 | 1.07e-4 |
+| 1e-10 | 2.25e-11 | 1.23e-4 | 1.11e-10 | 1.50e-05 |
+
+The Hénon error follows the integrator's tolerance; the linear one is limited by the step length. MSVC printed the same figures.
+
+**5. OpenMP scaling**, 200 γ values (transient 1000 periods, λ₁ over 500 periods). Every run was compared with the serial output and was identical.
+
+| threads | GCC 13.3 (4-core cloud VM) | MSVC 19.44 (i7-12700H, 20 logical) |
+|---|---|---|
+| 1 | 8.76 s, 1.00× | 1.00× |
+| 2 | 1.99× | 1.88× |
+| 4 | 3.98× | 3.05× |
+| 8 | – | 5.68× |
+| 16 | – | 10.05× |
+| 20 | – | 9.77× |
+
+On the laptop the speedup flattens between 16 and 20 threads. Compiling the model once per value takes about 0.03 ms per value (`nds_run`: 6.3 ms for 200 values), negligible next to the integration.
+
+`python python/plot_v040.py out` draws the diagram with λ₁, the two sections and the accuracy plot.
+
 ## Demo: `stability_demo` (v0.2)
 
 `./stability_demo out` prints each equilibrium, its eigenvalues and its type, and writes `out/stability.csv`:
@@ -415,13 +512,15 @@ The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, c
 ## Repository layout
 ```
 include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp stability.hpp
-               io.hpp systems.hpp types.hpp nds.hpp
-examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp
-               runtime.hpp  expr/parser.hpp expr/model.hpp expr/presets.hpp
+               io.hpp systems.hpp types.hpp nds.hpp chaos.hpp runtime.hpp runtime_chaos.hpp
+               chaos/{lyapunov.hpp, poincare.hpp, bifurcation.hpp}
+               expr/{parser.hpp, model.hpp, presets.hpp}
+examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp duffing_chaos.cpp
 apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke_test.cpp}
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
                test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
-python/        plot_v010.py plot_v020.py
+               test_lyapunov.cpp test_poincare.cpp test_bifurcation.cpp
+python/        plot_v010.py plot_v020.py plot_v040.py
 docs/          DESIGN_RATIONALE.md  images/
 cmake/         CompilerWarnings.cmake
 ```
@@ -444,6 +543,15 @@ cmake/         CompilerWarnings.cmake
 - V. R. Pratt, "Top down operator precedence," *Proc. 1st ACM SIGACT-SIGPLAN POPL*, 41–51, 1973. doi:10.1145/512927.512931
 - O. Rössler, "An equation for continuous chaos," *Phys. Lett. A* 57(5), 397–398, 1976. doi:10.1016/0375-9601(76)90101-8
 - G. H. Golub, C. F. Van Loan, *Matrix Computations*, 4th ed., Johns Hopkins, 2013.
+- G. Benettin, L. Galgani, A. Giorgilli, J.-M. Strelcyn, "Lyapunov characteristic exponents for smooth dynamical systems and for Hamiltonian systems; a method for computing all of them. Part 1: Theory," *Meccanica* 15, 9–20, 1980. doi:10.1007/BF02128236. "Part 2: Numerical application," *Meccanica* 15, 21–30, 1980. doi:10.1007/BF02128237
+- Ch. Skokos, "The Lyapunov characteristic exponents and their computation," *Lect. Notes Phys.* 790, 63–135, 2010. doi:10.1007/978-3-642-04458-8_2, arXiv:0811.0882
+- Ch. Skokos, E. Gerlach, "Numerical integration of variational equations." arXiv:1006.0154
+- K. Geist, U. Parlitz, W. Lauterborn, "Comparison of different methods for computing Lyapunov exponents," *Prog. Theor. Phys.* 83(5), 875–893, 1990.
+- M. Hénon, "On the numerical computation of Poincaré maps," *Physica D* 5, 412–414, 1982. doi:10.1016/0167-2789(82)90034-3
+- M. Hénon, C. Heiles, "The applicability of the third integral of motion: some numerical experiments," *Astron. J.* 69, 73–79, 1964. doi:10.1086/109234
+- J. C. Sprott, Lyapunov exponent spectrum software page (Lorenz values). https://sprott.physics.wisc.edu/chaos/lespec.htm
+- Brown University APMA 0340, Duffing equation notes (benchmark parameters). https://www.cfm.brown.edu/people/dobrush/am34/Mathematica/ch3/duffing.html
+- Microsoft Learn, "/openmp (Enable OpenMP Support)" (MSVC implements OpenMP 2.0). https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support
 
 ## License
 MIT. See `LICENSE`.

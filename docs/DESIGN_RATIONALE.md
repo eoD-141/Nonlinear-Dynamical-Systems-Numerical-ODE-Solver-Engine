@@ -477,6 +477,49 @@ Only then does the solver list enable those two methods. For a partitioned model
 
 ---
 
+## 7. v0.4.0 additions: Lyapunov exponents, Poincaré sections, bifurcation sweeps
+
+These follow decisions C1–C10 of the approved plan `plans/v0.4.0-plan.md`. Measured values come from `nds_tests`, `nds_run` and `duffing_chaos`, built with the `gcc-release` preset (GCC 13.3, 4-thread cloud container) and, where stated, with MSVC 19.44 on the user's i7-12700H laptop.
+
+### ADR-17: Discrete QR with modified Gram–Schmidt applied twice
+- **Context.** The spectrum needs the growth rates of K deviation vectors, which all collapse onto the most unstable direction unless they are re-orthonormalized (Benettin et al. 1980; Skokos 2010, §6).
+- **Decision.** Integrate $w_j' = J(t,x)\,w_j$ alongside the orbit with the existing DP45 (rtol 1e-10, atol 1e-12) or RK4, and every $\tau = 1$ apply modified Gram–Schmidt twice, accumulating $\ln r_{jj}$ (C2, C3, C5). $J w_j$ is one forward-mode `Dual` sweep seeded with $w_j$, so the $N\times N$ Jacobian is never formed and the cost is K extra sweeps per evaluation.
+- **Why twice.** One pass of modified Gram–Schmidt loses orthogonality in proportion to the condition number of $W$, and the Lorenz vectors are stretched by $e^{0.9\tau}$ and shrunk by $e^{-14.6\tau}$ between renormalizations. Geist, Parlitz & Lauterborn (1990, §6) found the choice among discrete QR methods not critical for flows and recommend repeated Gram–Schmidt or Householder for strong contraction. Measured: max $|Q^\top Q - I| = 4.4\times10^{-16}$ on Lorenz over $10^4$ renormalizations, so Householder was not needed (the C2 fallback).
+- **Rejected.** Continuous QR methods (not recommended for this use by Geist et al. 1990) and finite-difference Jacobians (the library already has exact ones).
+- **Error bars.** Batch means over 10 blocks. On Lorenz the result is 0.905778 ± 0.0014 against Sprott's 0.90563, a difference of about 0.1 standard error.
+
+### ADR-18: Hénon's step to locate section crossings
+- **Context.** Linear interpolation between two accepted steps is only first-order in the step length, and DP45's dense output would need the quartic interpolant (Shampine 1986) wired through every solver, including the fixed-step symplectic ones.
+- **Decision.** Use Hénon's (1982) change of variable $s = g(x)$ and take one Dormand–Prince 5th-order step of size $-g(x_a)$, repeated at most 3 times (C4). It works the same after any solver, because it starts from an accepted state and does not touch the main step sequence.
+- **Measured.** On Duffing at $\gamma = 0.30$ against an rtol 1e-13 reference, the velocity error at the crossing is $5.91\times10^{-7}$, $3.23\times10^{-9}$, $2.25\times10^{-11}$ at rtol 1e-6, 1e-8, 1e-10, against $6.66\times10^{-3}$, $8.68\times10^{-4}$, $1.23\times10^{-4}$ for linear interpolation. The Hénon error tracks the tolerance; the linear one is bounded by the step length.
+- **Maxima and minima.** $g = f_i$, so $dg/dt = (Jf)_i + \partial f_i/\partial t$. The first term is one dual sweep seeded with $f$; the second is a central difference, used only when the model depends on $t$.
+
+### ADR-19: Deterministic OpenMP sweeps
+- **Decision.** "Restart" mode by default (C6): every parameter value starts from the same initial state and writes only to its own output slot, in a `#pragma omp parallel for schedule(dynamic)` loop over a signed `long` index. MSVC supports only OpenMP 2.0 (Microsoft Learn, `/openmp`), which needs a signed loop variable and has no `collapse` or tasks; this loop uses neither. Cancellation and progress are `std::atomic`, and each iteration catches its own exceptions so one failing value cannot terminate the program.
+- **Measured.** The output is bit-identical to the serial run on 2 and 4 threads (GCC) and on 2, 4, 8, 16 and 20 threads (MSVC). Speedup on 200 values: 1.99× and 3.98× on GCC; 1.88×, 3.05×, 5.68×, 10.05×, 9.77× on MSVC.
+- **"Follow" mode** starts each value from the previous final state, which tracks one attractor through hysteresis but is inherently serial, so it runs on one thread.
+
+### ADR-20: Recompile the typed-in model for every parameter value
+The tape folds parameters into constants at compile time (ADR-11), so changing one means recompiling. The plan's threshold for adding parameter slots to the tape was compile cost above about 1 % of the sweep (C7). Measured with `nds_run` on the Duffing model: 6.3 ms of compiling for 200 values against a 14.1 s sweep, about 0.04 %. Recompiling stays.
+
+### ADR-21: Duffing benchmark parameters and the regime check
+- **Parameters.** δ = 0.1, α = −1, β = 1, ω = 1.4, γ ∈ [0.30, 0.35], from the Brown APMA 0340 Duffing notes (C8). The values in the older `duffing` preset have no source I could find, so they are kept as a demo and not used as a benchmark. I have not cross-checked the regimes on the Brown page against a peer-reviewed source; the benchmark checks them internally instead, by comparing two independent indicators.
+- **Shared transient.** The strobe samples and the spectrum are computed from the same post-transient state. An earlier version ran them from separate integrations, and the two could land on different coexisting attractors, which showed up as false disagreements. With a transient of 300 periods, $\gamma = 0.338$ had not settled; 1000 periods gives 4 points there, and the dedicated 10 000-point section runs use 3000 periods.
+- **Regime check.** A value is periodic when its 200 strobe points, rounded to $10^{-6}$, take at most 50 distinct values. It disagrees with λ₁ when it is periodic with λ₁ > 3 se, or aperiodic with λ₁ < −3 se. GCC: 11 of 1000 disagree; MSVC: 9. In every case on both compilers the value looks aperiodic but has λ₁ < 0, and none has a positive exponent on a periodic orbit. The sum rule $\lambda_1 + \lambda_2 = -\delta$ holds to $1.22\times10^{-11}$ across the sweep.
+
+### ADR-22: Hénon–Heiles preset
+Added as a Poincaré demo (C10): $H = \tfrac12(p_x^2+p_y^2) + \tfrac12(x^2+y^2) + x^2y - \tfrac13 y^3$ (Hénon & Heiles 1964), written in partitioned form so Forest–Ruth 4 is available. The initial $p_x$ is computed from $E = 1/8$ in the `init` line. Measured λ₁ over $T = 10^4$: $y_0 = 0.1$ (the default) gives 0.0014 and still decaying (regular); $y_0 = -0.1$ gives 0.0569 and $y_0 = -0.25$ gives 0.063 (chaotic). The Studio screenshot uses $y_0 = -0.1$.
+
+### 7.1 Edge cases (v0.4)
+- **Section never crossed.** The run stops at `t_max` (default $10^6$ time units after the transient) and returns the points found so far, possibly none.
+- **Grazing crossings.** If $dg/dt = 0$, Hénon's right-hand side is not finite. The iteration then stops and returns the best point so far, and its $|g|$ goes into `max_residual`, which `nds_run` prints, so a poorly located point is visible.
+- **Stopped early** (point limit, cancel). The statistics count only the accepted steps up to that point.
+- **Strobe period from an expression.** `2*pi/w` is evaluated by compiling a one-line helper model with the same parameters, so any expression the language accepts works.
+- **Verlet / Forest–Ruth on an odd dimension** throws in `integrate_n` instead of producing garbage.
+- **Kaplan–Yorke dimension** is 0 when λ₁ < 0 and N when every partial sum is non-negative; it is computed only for the full spectrum.
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -503,3 +546,12 @@ Added for v0.2 (checked online for the v0.2 plan; see `plans/v0.2.0-plan.md` for
 
 Added here, title confirmed but text not re-read:
 - C. T. Kelley, *Solving Nonlinear Equations with Newton's Method*, SIAM, 2003, §1.6 "Global convergence and the Armijo rule".
+
+Added for v0.4 (checked online for the v0.4 plan; see `plans/v0.4.0-plan.md` for links):
+- G. Benettin, L. Galgani, A. Giorgilli, J.-M. Strelcyn, *Meccanica* 15, 9–20 and 21–30, 1980. doi:10.1007/BF02128236, doi:10.1007/BF02128237
+- Ch. Skokos, "The Lyapunov characteristic exponents and their computation," *Lect. Notes Phys.* 790, 63–135, 2010. arXiv:0811.0882
+- K. Geist, U. Parlitz, W. Lauterborn, *Prog. Theor. Phys.* 83(5), 875–893, 1990.
+- M. Hénon, "On the numerical computation of Poincaré maps," *Physica D* 5, 412–414, 1982.
+- M. Hénon, C. Heiles, *Astron. J.* 69, 73–79, 1964.
+- L. F. Shampine, "Some practical Runge–Kutta formulas," *Math. Comp.* 46(173), 135–150, 1986 (as cited in SciPy `rk.py`; not re-read).
+- J. C. Sprott, Lyapunov exponent spectrum page; Brown APMA 0340 Duffing notes; Microsoft Learn `/openmp`.
