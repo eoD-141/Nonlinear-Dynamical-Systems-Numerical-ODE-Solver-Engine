@@ -1,6 +1,6 @@
-# Design Rationale — NDS Engine v0.1.0 and v0.2.0
+# Design Rationale — NDS Engine v0.1.0 to v0.4.0
 
-This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability). Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps). Sections 5–7 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
