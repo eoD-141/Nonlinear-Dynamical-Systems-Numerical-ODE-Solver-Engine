@@ -69,6 +69,8 @@ void App::load_preset(const nds::expr::Preset& p) {
         bif_transient = 100.0;
     }
     if (p.name != "henon_heiles") { sec_px = 0; sec_py = 1; }
+    opt_px = 0; opt_py = 1;
+    if (p.name == "double_pendulum_swingup") { opt_px = 0; opt_py = 1; }
 }
 
 void App::recompile() {
@@ -87,6 +89,8 @@ void App::recompile() {
         if (!x0_edited || !same_states) { x0 = m.initial_state(); x0_edited = false; }
         if (!same_states) { eq_guess = m.initial_state(); eq.reset(); }
         model = std::move(m);
+        opt_T = model->horizon_T();
+        opt_dt = model->horizon_dt();
     } catch (const nds::expr::CompileError& e) {
         errors = e.diagnostics;
         model.reset();
@@ -332,6 +336,62 @@ bool App::start_sweep() {
     return true;
 }
 
+bool App::start_optimise() {
+    if (chaos_running() || !model || model->num_controls() == 0) return false;
+    auto j = new_job(ChaosKind::Optimise);
+    chaos = j;
+    chaos_message.clear();
+    const nds::expr::Model m = *model;
+    nds::RuntimeOptConfig c;
+    c.T = opt_T;
+    c.dt = opt_dt;
+    c.t0 = cfg.t0;
+    c.x0 = x0;
+    c.max_iter = static_cast<std::size_t>(std::max(1, opt_max_iter));
+    c.use_limits = opt_limits;
+    c.limit_method = opt_clamp ? nds::opt::LimitMethod::Clamp : nds::opt::LimitMethod::BoxQP;
+    c.init = opt_random ? nds::RuntimeOptConfig::Init::Random : nds::RuntimeOptConfig::Init::Zero;
+    c.seed = static_cast<unsigned>(std::max(0, opt_seed));
+    j->opt_max_iter = c.max_iter;
+    opt_states = m.state_names();
+    opt_controls = m.control_names();
+    opt_lo = m.control_lo();
+    opt_hi = m.control_hi();
+    chaos_worker = std::jthread([j, m, c] {
+        j->optimise = nds::optimize(m, c, &j->cancel, [&](const nds::opt::IlqrIteration& l) {
+            std::lock_guard<std::mutex> lk(j->opt_mtx);
+            j->opt_costs.push_back(l.cost);
+            j->permille.store(static_cast<int>(1000.0 * static_cast<double>(l.iter) / static_cast<double>(c.max_iter)));
+        });
+        j->wall_ms = j->optimise->wall_ms;
+        j->done.store(true);
+    });
+    return true;
+}
+
+bool App::export_optimise_csv(const std::string& path) {
+    if (!opt_res || !opt_res->error.empty() || opt_res->u.empty()) return false;
+    const auto& r = *opt_res;
+    std::ofstream f(path);
+    if (!f) return false;
+    f << std::setprecision(std::numeric_limits<double>::max_digits10) << 't';
+    for (const auto& n : opt_states) f << ',' << n;
+    for (const auto& n : opt_controls) f << ',' << n;
+    for (const auto& c : opt_controls)
+        for (const auto& n : opt_states) f << ",K_" << c << '_' << n;
+    f << '\n';
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+    for (std::size_t k = 0; k <= K; ++k) {
+        const std::size_t ku = std::min(k, K - 1);
+        f << r.t[k];
+        for (std::size_t i = 0; i < n; ++i) f << ',' << r.x[k * n + i];
+        for (std::size_t i = 0; i < m; ++i) f << ',' << r.u[ku * m + i];
+        for (std::size_t i = 0; i < m * n; ++i) f << ',' << r.K[ku * m * n + i];
+        f << '\n';
+    }
+    return static_cast<bool>(f);
+}
+
 void App::pull_chaos() {
     if (!chaos || !chaos->done.load()) return;
     if (chaos_worker.joinable()) chaos_worker.join();
@@ -379,6 +439,24 @@ void App::pull_chaos() {
                 }
                 bif_view_var = -1;
                 rebuild_bifurcation_view();
+            }
+            break;
+        case ChaosKind::Optimise:
+            if (chaos->optimise) {
+                opt_res = std::move(chaos->optimise);
+                chaos->optimise.reset();
+                const auto& r = *opt_res;
+                if (!r.error.empty()) chaos_message = "Error: " + r.error;
+                else {
+                    std::snprintf(buf, sizeof buf, "%s%s after %zu iterations, J = %.6g (from %.6g), %.2f s.",
+                                  r.cancelled ? "Cancelled: " : "", r.cancelled ? "stopped" : r.stop_reason.c_str(),
+                                  r.iterations, r.cost, r.initial_cost, chaos->wall_ms / 1000.0);
+                    chaos_message = buf;
+                    if (!r.success && !r.cancelled)
+                        chaos_message += " Not converged: try a longer horizon, other initial controls or more iterations.";
+                }
+                opt_cursor = 1.0f;
+                opt_play = false;
             }
             break;
         case ChaosKind::None: break;
@@ -486,8 +564,10 @@ void draw_model_panel(App& a) {
                 "Use t for time and pi for 3.14159...; ^ or ** for powers.");
 
     if (a.model) {
-        ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.45f, 1), "OK: %zu states, %zu parameters%s%s", a.model->dim(),
-                           a.model->param_names().size(), a.model->depends_on_time() ? ", time-dependent" : "",
+        const std::size_t nc = a.model->num_controls();
+        const std::string ctl = nc == 0 ? std::string() : ", " + std::to_string(nc) + (nc == 1 ? " control" : " controls");
+        ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.45f, 1), "OK: %zu states, %zu parameters%s%s%s", a.model->dim(),
+                           a.model->param_names().size(), ctl.c_str(), a.model->depends_on_time() ? ", time-dependent" : "",
                            a.model->partitioned() ? ", partitioned (Verlet/FR4 usable)" : "");
     }
     for (const auto& d : a.errors) {
@@ -707,6 +787,18 @@ bool chaos_status(App& a, ChaosKind k) {
             const auto d = a.chaos->sweep_done.load();
             frac = a.chaos->sweep_total ? static_cast<float>(d) / static_cast<float>(a.chaos->sweep_total) : 0.0f;
             label = std::to_string(d) + " / " + std::to_string(a.chaos->sweep_total) + " values";
+        } else if (k == ChaosKind::Optimise) {
+            std::size_t it;
+            double J = 0.0;
+            {
+                std::lock_guard<std::mutex> lk(a.chaos->opt_mtx);
+                it = a.chaos->opt_costs.size();
+                if (it) J = a.chaos->opt_costs.back();
+            }
+            frac = static_cast<float>(a.chaos->permille.load()) / 1000.0f;
+            char b[96];
+            std::snprintf(b, sizeof b, "iteration %zu / %zu, J = %.4g", it, a.chaos->opt_max_iter, J);
+            label = b;
         } else {
             frac = static_cast<float>(a.chaos->permille.load()) / 1000.0f;
             label = std::to_string(static_cast<int>(frac * 100.0f)) + " %";
@@ -941,6 +1033,139 @@ ImGuiTabItemFlags tab_flags_for(int selected, int i) { return selected == i ? Im
 
 } // namespace
 
+void draw_optimise(App& a) {
+    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
+    if (a.model->num_controls() == 0) {
+        ImGui::TextWrapped("This tab optimises control inputs with iLQR (Li & Todorov 2004; regularisation and line "
+                           "search of Tassa, Erez & Todorov 2012; control limits by the box QP of Tassa, Mansard & "
+                           "Todorov 2014). The model needs control inputs and a cost, for example:");
+        ImGui::TextUnformatted("    control u in [-2, 2]\n    cost running = 1e-5*u^2\n    cost final = (th - pi)^2 + w^2\n"
+                               "    horizon T = 6, dt = 0.01");
+        ImGui::TextWrapped("The examples pendulum_swingup and double_pendulum_swingup are set up this way.");
+        return;
+    }
+    ImGui::TextWrapped("Finds the controls that minimise the cost over the horizon, starting from the initial values on "
+                       "the left. The dynamics are one RK4 step per dt with the control held constant; their exact "
+                       "Jacobians come from dual numbers. Other tabs simulate the model with the controls set to 0.");
+    ImGui::SetNextItemWidth(90); ImGui::InputDouble("T##opt", &a.opt_T, 0, 0, "%.4g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(90); ImGui::InputDouble("dt##opt", &a.opt_dt, 0, 0, "%.4g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(90); ImGui::InputInt("max iterations", &a.opt_max_iter, 0);
+    ImGui::Checkbox("control limits", &a.opt_limits); ImGui::SameLine();
+    ImGui::BeginDisabled(!a.opt_limits);
+    ImGui::Checkbox("naive clamping", &a.opt_clamp);
+    help_marker("Off (recommended): limits are handled by a box-constrained QP at every step (Tassa et al. 2014). "
+                "On: the controls are only clipped in the forward pass, for comparison; this often stalls.");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("random initial controls", &a.opt_random);
+    if (a.opt_random) { ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::InputInt("seed", &a.opt_seed, 0); }
+    ImGui::BeginDisabled(a.chaos_running());
+    if (ImGui::Button("Optimise", ImVec2(180, 0))) a.start_optimise();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool busy = chaos_status(a, ChaosKind::Optimise);
+
+    // live cost history while running, the final one afterwards
+    std::vector<double> costs;
+    if (busy && a.chaos) {
+        std::lock_guard<std::mutex> lk(a.chaos->opt_mtx);
+        costs = a.chaos->opt_costs;
+    } else if (a.opt_res) {
+        for (const auto& l : a.opt_res->history) costs.push_back(l.cost);
+    }
+    if (!a.opt_res || !a.opt_res->error.empty() || a.opt_res->u.empty()) {
+        if (costs.size() >= 2 && ImPlot::BeginPlot("Cost per iteration", ImVec2(-1, 260))) {
+            ImPlot::SetupAxes("iteration", "J", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
+            ImPlot::PlotLine("J", costs.data(), static_cast<int>(costs.size()), 1.0, 1.0);
+            ImPlot::EndPlot();
+        }
+        return;
+    }
+    const auto& r = *a.opt_res;
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+    ImGui::Text("x(T) =");
+    for (std::size_t i = 0; i < n && i < a.opt_states.size(); ++i) {
+        ImGui::SameLine();
+        ImGui::Text(" %s = %.6g", a.opt_states[i].c_str(), r.x[K * n + i]);
+    }
+    if (ImGui::Button("Export CSV##opt")) {
+        a.chaos_message = a.export_optimise_csv("optimised.csv") ? "Wrote optimised.csv (t, states, controls, gains K)."
+                                                                  : "Could not write optimised.csv.";
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox("play", &a.opt_play);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(300);
+    if (a.opt_play) {
+        a.opt_cursor += ImGui::GetIO().DeltaTime / static_cast<float>(std::max(0.1, r.t.back() - r.t.front()));
+        if (a.opt_cursor > 1.0f) a.opt_cursor = 0.0f;
+    }
+    ImGui::SliderFloat("time", &a.opt_cursor, 0.0f, 1.0f, "");
+    const std::size_t kc = std::min(K, static_cast<std::size_t>(a.opt_cursor * static_cast<float>(K) + 0.5f));
+    ImGui::SameLine();
+    ImGui::Text("t = %.3f", r.t[kc]);
+
+    const float h_avail = ImGui::GetContentRegionAvail().y;
+    const float row_h = std::max(180.0f, h_avail * 0.5f - 6.0f);
+    if (ImPlot::BeginSubplots("##optplots", 2, 2, ImVec2(-1, 2 * row_h))) {
+        if (ImPlot::BeginPlot("Cost per iteration")) {
+            ImPlot::SetupAxes("iteration", "J", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
+            if (!costs.empty()) ImPlot::PlotLine("J", costs.data(), static_cast<int>(costs.size()), 1.0, 1.0);
+            ImPlot::EndPlot();
+        }
+        if (ImPlot::BeginPlot("Phase")) {
+            a.opt_px = std::clamp(a.opt_px, 0, static_cast<int>(n) - 1);
+            a.opt_py = std::clamp(a.opt_py, 0, static_cast<int>(n) - 1);
+            const auto px = static_cast<std::size_t>(a.opt_px), py = static_cast<std::size_t>(a.opt_py);
+            ImPlot::SetupAxes(a.opt_states[px].c_str(), a.opt_states[py].c_str(), ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            ImPlot::PlotLine("trajectory", &r.x[px], &r.x[py], static_cast<int>(K + 1),
+                             {ImPlotProp_Stride, static_cast<int>(n * sizeof(double))});
+            const double cx = r.x[kc * n + px], cy = r.x[kc * n + py];
+            ImPlot::PlotScatter("now", &cx, &cy, 1);
+            ImPlot::EndPlot();
+        }
+        if (ImPlot::BeginPlot("States")) {
+            ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            std::vector<double> col(K + 1);   // one state at a time: ImPlot applies one stride to both arrays
+            for (std::size_t i = 0; i < n; ++i) {
+                for (std::size_t k = 0; k <= K; ++k) col[k] = r.x[k * n + i];
+                ImPlot::PlotLine(a.opt_states[i].c_str(), r.t.data(), col.data(), static_cast<int>(K + 1));
+            }
+            ImPlot::TagX(r.t[kc], ImVec4(1, 1, 1, 0.5f));
+            ImPlot::EndPlot();
+        }
+        if (ImPlot::BeginPlot("Controls")) {
+            // with finite limits, fix the y range to the widest limits plus 10% so the limit lines stay visible
+            double ylo = std::numeric_limits<double>::infinity(), yhi = -ylo;
+            if (a.opt_limits)
+                for (std::size_t j = 0; j < m && j < a.opt_lo.size(); ++j)
+                    if (std::isfinite(a.opt_lo[j]) && std::isfinite(a.opt_hi[j])) { ylo = std::min(ylo, a.opt_lo[j]); yhi = std::max(yhi, a.opt_hi[j]); }
+            const bool fixed_y = ylo < yhi;
+            ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, fixed_y ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit);
+            if (fixed_y) ImPlot::SetupAxisLimits(ImAxis_Y1, ylo - 0.1 * (yhi - ylo), yhi + 0.1 * (yhi - ylo), ImPlotCond_Always);
+            std::vector<double> col(K + 1);   // u_k held on [t_k, t_k+1); repeat the last value so the final step shows
+            for (std::size_t j = 0; j < m; ++j) {
+                for (std::size_t k = 0; k <= K; ++k) col[k] = r.u[std::min(k, K - 1) * m + j];
+                ImPlot::PlotStairs(a.opt_controls[j].c_str(), r.t.data(), col.data(), static_cast<int>(K + 1));
+                if (a.opt_limits && j < a.opt_lo.size() && std::isfinite(a.opt_lo[j])) {
+                    const double lims[2] = {a.opt_lo[j], a.opt_hi[j]};
+                    ImPlot::PlotInfLines(("limits " + a.opt_controls[j]).c_str(), lims, 2,
+                                         {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
+                }
+            }
+            ImPlot::TagX(r.t[kc], ImVec4(1, 1, 1, 0.5f));
+            ImPlot::EndPlot();
+        }
+        ImPlot::EndSubplots();
+    }
+    state_combo("phase x##opt", a.opt_px, a.opt_states); ImGui::SameLine();
+    state_combo("phase y##opt", a.opt_py, a.opt_states);
+    ImGui::Text("iterations %zu (%s), f evals %zu, dual sweeps %zu", r.iterations, r.stop_reason.c_str(), r.f_evals,
+                r.dual_sweeps);
+}
+
 void draw(App& a) {
     a.pull_data();
     a.pull_chaos();
@@ -990,6 +1215,10 @@ void draw(App& a) {
         }
         if (ImGui::BeginTabItem("Bifurcation", nullptr, tab_flags_for(sel, 6))) {
             draw_bifurcation(a);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Optimise", nullptr, tab_flags_for(sel, 7))) {
+            draw_optimise(a);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -29,14 +30,15 @@ namespace nds::expr {
 
 inline constexpr std::size_t kMaxStack = 64;   ///< evaluation stack depth limit
 inline constexpr std::size_t kMaxLets = 64;    ///< number of 'let' definitions
+inline constexpr std::size_t kMaxControls = 4; ///< number of 'control' inputs (v0.5)
 
-enum class Op : std::uint8_t { Const, State, Time, Let, Neg, Add, Sub, Mul, Div, PowInt, PowConst, Pow, Fn1, Fn2,
+enum class Op : std::uint8_t { Const, State, Control, Time, Let, Neg, Add, Sub, Mul, Div, PowInt, PowConst, Pow, Fn1, Fn2,
                                StoreLet, StoreOut };
 
 struct Instr {
     Op op;
     Fn fn = Fn::Sin;
-    std::uint32_t idx = 0;   ///< state / let / output index, or the integer exponent (PowInt, as int32)
+    std::uint32_t idx = 0;   ///< state / control / let / output index, or the integer exponent (PowInt, as int32)
     double c = 0.0;          ///< constant (Const, PowConst)
 };
 
@@ -125,16 +127,63 @@ public:
     /// states, and no explicit t: Verlet / Forest-Ruth can then be applied.
     bool partitioned() const noexcept { return partitioned_; }
 
-    /// dx = f(t, x). x and dx point to dim() values.
+    // ---- trajectory optimisation (v0.5) ------------------------------------------------
+    std::size_t num_controls() const noexcept { return controls_.size(); }
+    const std::vector<std::string>& control_names() const noexcept { return controls_; }
+    const std::vector<double>& control_lo() const noexcept { return u_lo_; }   ///< -inf when unlimited
+    const std::vector<double>& control_hi() const noexcept { return u_hi_; }   ///< +inf when unlimited
+    bool has_running_cost() const noexcept { return !running_tape_.empty(); }
+    bool has_final_cost() const noexcept { return !final_tape_.empty(); }
+    bool has_horizon() const noexcept { return has_horizon_; }
+    double horizon_T() const noexcept { return horizon_T_; }    ///< default 5 when not given
+    double horizon_dt() const noexcept { return horizon_dt_; }  ///< default 0.01 when not given
+
+    /// dx = f(t, x) with every control set to 0. x and dx point to dim() values.
     template <class T>
-    void eval(double t, const T* x, T* dx) const {
-        std::array<T, kMaxStack> st;
+    void eval(double t, const T* x, T* dx) const { eval(t, x, static_cast<const T*>(nullptr), dx); }
+
+    /// dx = f(t, x, u). u points to num_controls() values (nullptr = all zero).
+    template <class T>
+    void eval(double t, const T* x, const T* u, T* dx) const {
         std::array<T, kMaxLets> lets;
+        exec(tape_, 0, tape_.size(), t, x, u, lets, dx);
+    }
+
+    /// Running cost l(t, x, u) (0 when the model has none).
+    template <class T>
+    T eval_running_cost(double t, const T* x, const T* u) const {
+        if (running_tape_.empty()) return T(0.0);
+        std::array<T, kMaxLets> lets;
+        T out[1] = {T(0.0)};
+        exec(tape_, 0, let_end_, t, x, u, lets, out);
+        exec(running_tape_, 0, running_tape_.size(), t, x, u, lets, out);
+        return out[0];
+    }
+
+    /// Terminal cost phi(t, x) (0 when the model has none). Controls are not available.
+    template <class T>
+    T eval_final_cost(double t, const T* x) const {
+        if (final_tape_.empty()) return T(0.0);
+        std::array<T, kMaxLets> lets;
+        T out[1] = {T(0.0)};
+        const T* u = nullptr;
+        exec(tape_, 0, let_end_, t, x, u, lets, out);
+        exec(final_tape_, 0, final_tape_.size(), t, x, u, lets, out);
+        return out[0];
+    }
+
+private:
+    template <class T>
+    static void exec(const std::vector<Instr>& tape, std::size_t begin, std::size_t end, double t, const T* x,
+                     const T* u, std::array<T, kMaxLets>& lets, T* dx) {
+        std::array<T, kMaxStack> st;
         std::size_t sp = 0;
-        for (const Instr& in : tape_) {
+        for (std::size_t ip = begin; ip < end; ++ip) {
+            const Instr& in = tape[ip];
             switch (in.op) {
                 case Op::Const: st[sp++] = T(in.c); break;
                 case Op::State: st[sp++] = x[in.idx]; break;
+                case Op::Control: st[sp++] = u ? u[in.idx] : T(0.0); break;
                 case Op::Time: st[sp++] = T(t); break;
                 case Op::Let: st[sp++] = lets[in.idx]; break;
                 case Op::Neg: st[sp - 1] = -st[sp - 1]; break;
@@ -153,9 +202,8 @@ public:
         }
     }
 
-private:
     // ---- compilation ------------------------------------------------------------------
-    enum class Sym { State, Param, Let, Time, Pi };
+    enum class Sym { State, Param, Let, Time, Pi, Control };
 
     struct Resolved {
         Sym kind;
@@ -190,6 +238,15 @@ private:
             if (declare(e.name, e.pos, {Sym::State, states_.size()}, "state")) states_.push_back(e.name);
         if (p.equations.empty()) err({1, 1}, "the model has no equations (write e.g. x' = -x)");
 
+        // controls (v0.5): in declaration order
+        for (const auto& c : p.controls) {
+            if (controls_.size() >= kMaxControls) {
+                err(c.pos, "too many controls (limit " + std::to_string(kMaxControls) + ")");
+                break;
+            }
+            if (declare(c.name, c.pos, {Sym::Control, controls_.size()}, "control")) controls_.push_back(c.name);
+        }
+
         // params: evaluated in order; may use earlier params and pi
         for (const auto& a : p.params) {
             double v = 0.0;
@@ -214,7 +271,35 @@ private:
             if (!found) err({1, 1}, "override for unknown parameter '" + name + "'");
         }
 
-        // lets: in order; may use states, t, params, earlier lets
+        // control limits: constant expressions (params, pi)
+        u_lo_.assign(controls_.size(), -std::numeric_limits<double>::infinity());
+        u_hi_.assign(controls_.size(), std::numeric_limits<double>::infinity());
+        for (std::size_t i = 0, ci = 0; i < p.controls.size() && ci < controls_.size(); ++i) {
+            const auto& c = p.controls[i];
+            if (c.name != controls_[ci]) continue;   // a rejected duplicate
+            if (c.lo >= 0) {
+                double lo = 0.0, hi = 0.0;
+                const bool ok = const_eval(p, c.lo, sym, lo, errs, "a control limit") &
+                                const_eval(p, c.hi, sym, hi, errs, "a control limit");
+                if (ok && !(lo < hi)) err(c.pos, "the limits of '" + c.name + "' must satisfy lower < upper");
+                else if (ok) { u_lo_[ci] = lo; u_hi_[ci] = hi; }
+            }
+            ++ci;
+        }
+
+        // horizon: T = ..., dt = ... (constant expressions)
+        for (const auto& a : p.horizon) {
+            double v = 0.0;
+            if (a.name != "T" && a.name != "dt") { err(a.pos, "horizon takes T = ... and dt = ..., not '" + a.name + "'"); continue; }
+            if (!const_eval(p, a.expr, sym, v, errs, "a horizon value")) continue;
+            if (!(v > 0.0)) { err(a.pos, "'" + a.name + "' must be positive"); continue; }
+            (a.name == "T" ? horizon_T_ : horizon_dt_) = v;
+            has_horizon_ = true;
+        }
+        if (horizon_dt_ > horizon_T_) err(p.horizon.empty() ? SourcePos{1, 1} : p.horizon.front().pos, "dt must not exceed T");
+        if (horizon_T_ / horizon_dt_ > 1e6) err(p.horizon.empty() ? SourcePos{1, 1} : p.horizon.front().pos, "T / dt is above 10^6 steps");
+
+        // lets: in order; may use states, controls, t, params, earlier lets
         std::vector<std::set<std::size_t>> let_deps;
         std::vector<bool> let_time;
         for (const auto& a : p.lets) {
@@ -232,8 +317,10 @@ private:
             const std::size_t li = let_deps.size();
             let_deps.push_back(d);
             let_time.push_back(tm);
+            let_ctrl_.push_back(uses_control(p, a.expr, sym));
             declare(a.name, a.pos, {Sym::Let, li}, "let name");
         }
+        let_end_ = tape_.size();
 
         // equations
         deps_.resize(states_.size());
@@ -250,6 +337,33 @@ private:
                 tape_.push_back({Op::StoreOut, Fn::Sin, static_cast<std::uint32_t>(i), 0.0});
             }
         }
+
+        for (const auto& e : p.equations) uses_controls_ = uses_controls_ || uses_control(p, e.expr, sym);
+
+        // costs (v0.5): separate tapes, run after the let block of the main tape
+        auto compile_cost = [&](const CostDecl& c, std::vector<Instr>& into, bool allow_u, const char* what) {
+            if (c.expr < 0) return;
+            std::set<std::size_t> d;
+            bool tm = false;
+            const std::size_t before = errs.size();
+            check_names(p, c.expr, sym, errs, d, tm, let_deps, let_time);
+            if (errs.size() != before) return;
+            if (!allow_u && uses_control(p, c.expr, sym)) {
+                err(c.pos, std::string("the ") + what + " cannot depend on a control");
+                return;
+            }
+            std::swap(tape_, into);
+            std::size_t depth = 0, maxd = 0;
+            emit(p, c.expr, sym, depth, maxd);
+            if (maxd > kMaxStack) err(c.pos, "expression too complex (stack depth)");
+            tape_.push_back({Op::StoreOut, Fn::Sin, 0, 0.0});
+            std::swap(tape_, into);
+        };
+        compile_cost(p.cost_running, running_tape_, true, "running cost");
+        compile_cost(p.cost_final, final_tape_, false, "final cost");
+        if ((p.cost_running.expr >= 0 || p.cost_final.expr >= 0) && controls_.empty())
+            warnings_.push_back({p.cost_running.expr >= 0 ? p.cost_running.pos : p.cost_final.pos,
+                                 "a cost is given but the model has no control", true});
 
         // initial values
         x0_.assign(states_.size(), 0.0);
@@ -273,7 +387,7 @@ private:
 
         // partitioned structure q' = g(p), p' = F(q)
         const std::size_t n = states_.size();
-        partitioned_ = !uses_time_ && n % 2 == 0 && n > 0;
+        partitioned_ = !uses_time_ && !uses_controls_ && n % 2 == 0 && n > 0;
         for (std::size_t i = 0; i < n && partitioned_; ++i)
             for (std::size_t d : deps_[i])
                 if ((i < n / 2) == (d < n / 2)) { partitioned_ = false; break; }
@@ -303,6 +417,18 @@ private:
         }
         if (n.a >= 0) check_names(p, n.a, sym, errs, deps, uses_t, let_deps, let_time);
         if (n.b >= 0) check_names(p, n.b, sym, errs, deps, uses_t, let_deps, let_time);
+    }
+
+    /// Does the expression use a control, directly or through a let?
+    bool uses_control(const Program& p, int id, const std::map<std::string, Resolved>& sym) const {
+        const Node& n = p.nodes[static_cast<std::size_t>(id)];
+        if (n.kind == Node::Var) {
+            auto it = sym.find(n.name);
+            if (it == sym.end()) return false;
+            if (it->second.kind == Sym::Control) return true;
+            return it->second.kind == Sym::Let && it->second.idx < let_ctrl_.size() && let_ctrl_[it->second.idx];
+        }
+        return (n.a >= 0 && uses_control(p, n.a, sym)) || (n.b >= 0 && uses_control(p, n.b, sym));
     }
 
     /// Is the subtree constant (numbers, params, pi only)?
@@ -365,7 +491,7 @@ private:
             if (it == sym.end()) {
                 errs.push_back({n.pos, "unknown name '" + n.name + "' in " + what + " (parameters must be defined before use)", false});
                 ok = false;
-            } else if (it->second.kind != Sym::Param && it->second.kind != Sym::Pi) {
+            } else if (it->second.kind != Sym::Param && it->second.kind != Sym::Pi) {   // states, controls, lets, t
                 errs.push_back({n.pos, std::string(what) + " must be a constant; '" + n.name + "' is not a parameter", false});
                 ok = false;
             }
@@ -388,6 +514,7 @@ private:
             case Node::Var: {
                 const auto& r = sym.at(n.name);
                 if (r.kind == Sym::State) push({Op::State, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
+                else if (r.kind == Sym::Control) push({Op::Control, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
                 else if (r.kind == Sym::Time) push({Op::Time}, depth, maxd, +1);
                 else push({Op::Let, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
                 return;
@@ -439,6 +566,15 @@ private:
     std::vector<Instr> tape_;
     bool uses_time_ = false;
     bool partitioned_ = false;
+    // v0.5
+    std::vector<std::string> controls_;
+    std::vector<double> u_lo_, u_hi_;
+    std::vector<bool> let_ctrl_;
+    std::size_t let_end_ = 0;                 ///< tape_[0, let_end_) computes the lets
+    std::vector<Instr> running_tape_, final_tape_;
+    bool uses_controls_ = false;
+    bool has_horizon_ = false;
+    double horizon_T_ = 5.0, horizon_dt_ = 0.01;
 };
 
 } // namespace nds::expr

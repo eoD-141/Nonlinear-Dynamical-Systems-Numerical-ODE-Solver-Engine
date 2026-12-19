@@ -13,6 +13,13 @@
 ///     z' = r - beta*z
 ///     init x = 1, y = 1, z = 1                    initial values (constant expressions); missing ones default to 0
 ///
+/// Trajectory optimisation (v0.5) adds three statements:
+///
+///     control u in [-2, 2], v                     control inputs, optionally with constant box limits
+///     cost running = 1e-5*u^2                     running cost l(t, x, u), integrated over the horizon
+///     cost final = (th - pi)^2 + w^2              terminal cost phi(x) at t = T (no controls)
+///     horizon T = 4, dt = 0.01                    optimisation horizon and control interval
+///
 /// Expressions: numbers, names, t, pi, + - * / ^ (also **), unary minus, parentheses and the
 /// functions in `function_table()`. '^' is right-associative and binds tighter than unary minus,
 /// so -x^2 = -(x^2) and 2^3^2 = 2^9.
@@ -92,13 +99,16 @@ inline const FnInfo* find_function(std::string_view name) {
     return nullptr;
 }
 
-inline bool is_keyword(std::string_view s) { return s == "param" || s == "init" || s == "let"; }
+inline bool is_keyword(std::string_view s) {
+    return s == "param" || s == "init" || s == "let" || s == "control" || s == "cost" || s == "horizon";
+}
 
 // ---------------------------------------------------------------------------
 // Lexer
 // ---------------------------------------------------------------------------
 
-enum class Tok { Number, Ident, Prime, Assign, Comma, Plus, Minus, Star, Slash, Caret, LParen, RParen, Newline, End };
+enum class Tok { Number, Ident, Prime, Assign, Comma, Plus, Minus, Star, Slash, Caret, LParen, RParen, LBracket, RBracket,
+                 Newline, End };
 
 struct Token {
     Tok kind;
@@ -172,6 +182,8 @@ inline std::vector<Token> lex(std::string_view src) {
             case '^': k = Tok::Caret; break;
             case '(': k = Tok::LParen; break;
             case ')': k = Tok::RParen; break;
+            case '[': k = Tok::LBracket; break;
+            case ']': k = Tok::RBracket; break;
             default:
                 errs.push_back({pos, std::string("unexpected character '") + c + "'"});
                 adv();
@@ -204,8 +216,24 @@ struct Assignment {
     SourcePos pos;
 };
 
+/// `control name [in [lo, hi]]` (v0.5); lo/hi are -1 when no limits are given.
+struct ControlDecl {
+    std::string name;
+    int lo = -1, hi = -1;
+    SourcePos pos;
+};
+
+/// `cost running = ...` or `cost final = ...` (v0.5); expr is -1 when absent.
+struct CostDecl {
+    int expr = -1;
+    SourcePos pos;
+};
+
 struct Program {
     std::vector<Node> nodes;
+    std::vector<ControlDecl> controls;  ///< in source order (defines the control order)
+    CostDecl cost_running, cost_final;
+    std::vector<Assignment> horizon;    ///< T = ..., dt = ...
     std::vector<Assignment> params;     ///< in source order
     std::vector<Assignment> inits;
     std::vector<Assignment> lets;       ///< in source order
@@ -272,9 +300,44 @@ private:
 
     void statement() {
         const Token& first = peek();
-        if (first.kind != Tok::Ident) fail(first.pos, "expected a statement (param, init, let or x' = ...), found " + describe(first));
+        if (first.kind != Tok::Ident)
+            fail(first.pos, "expected a statement (param, init, let, control, cost, horizon or x' = ...), found " + describe(first));
         if (first.text == "param") { next(); assignment_list(prog_.params); return; }
         if (first.text == "init") { next(); assignment_list(prog_.inits); return; }
+        if (first.text == "horizon") { next(); assignment_list(prog_.horizon); return; }
+        if (first.text == "control") {
+            next();
+            for (;;) {
+                const Token& id = expect(Tok::Ident, "a control name");
+                ControlDecl c{id.text, -1, -1, id.pos};
+                if (peek().kind == Tok::Ident && peek().text == "in") {
+                    next();
+                    expect(Tok::LBracket, "'[' after 'in'");
+                    c.lo = expression(0);
+                    expect(Tok::Comma, "',' between the lower and upper limit");
+                    c.hi = expression(0);
+                    expect(Tok::RBracket, "']'");
+                }
+                prog_.controls.push_back(c);
+                if (peek().kind != Tok::Comma) break;
+                next();
+            }
+            end_of_statement();
+            return;
+        }
+        if (first.text == "cost") {
+            next();
+            const Token& which = expect(Tok::Ident, "'running' or 'final' after 'cost'");
+            if (which.text != "running" && which.text != "final")
+                fail(which.pos, "expected 'running' or 'final' after 'cost', found '" + which.text + "'");
+            CostDecl& c = which.text == "running" ? prog_.cost_running : prog_.cost_final;
+            if (c.expr >= 0) fail(which.pos, "'cost " + which.text + "' is given twice");
+            expect(Tok::Assign, "'='");
+            c.expr = expression(0);
+            c.pos = which.pos;
+            end_of_statement();
+            return;
+        }
         if (first.text == "let") {
             next();
             const Token& id = expect(Tok::Ident, "a name after 'let'");

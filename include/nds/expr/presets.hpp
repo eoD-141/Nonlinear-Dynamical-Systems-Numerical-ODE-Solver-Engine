@@ -16,7 +16,7 @@ struct Preset {
     double t1;                 ///< suggested end time
 };
 
-inline constexpr std::array<Preset, 9> presets{{
+inline constexpr std::array<Preset, 11> presets{{
     {"lorenz", "Lorenz attractor", R"(# Lorenz (1963): chaotic attractor
 param sigma = 10, rho = 28, beta = 8/3
 x' = sigma*(y - x)
@@ -92,6 +92,39 @@ px' = -x - 2*x*y
 py' = -y - x^2 + y^2
 init x = 0, y = y0, px = sqrt(2*E - y0^2 + 2*y0^3/3), py = 0
 )", "dp45", 2000.0},
+    {"pendulum_swingup", "Pendulum swing-up, |u| <= 2 (v0.5 iLQR)", R"(# Torque-limited pendulum swing-up (NDS v0.5 benchmark P2). Parameters and cost from
+# Li & Todorov, ICINCO 2004, Eqs. 33-35; theta from the downward vertical (0 = hanging).
+# Optimise tab / nds_run --ilqr; the other tabs simulate with u = 0.
+param g = 9.8, l = 1, m = 1, mu = 0.01, umax = 2
+control u in [-umax, umax]
+th' = w
+w'  = -(g/l)*sin(th) - mu/(m*l^2)*w + u/(m*l^2)
+init th = 0, w = 0
+cost running = 0.5e-5*u^2
+cost final   = 0.5*((th - pi)^2 + w^2)
+horizon T = 6, dt = 0.01
+)", "rk4", 6.0},
+    {"double_pendulum_swingup", "Double pendulum swing-up, 2 torques (v0.5 iLQR)", R"(# Double pendulum with a shoulder torque u1 and an elbow torque u2 (NDS v0.5 benchmark D1).
+# Generalised forces Q1 = u1 - u2, Q2 = u2; angles from the downward vertical.
+param m1 = 1, m2 = 1, l1 = 1, l2 = 1, g = 9.81, umax = 20
+control u1 in [-umax, umax], u2 in [-umax, umax]
+let d   = th1 - th2
+let a11 = (m1 + m2)*l1
+let a12 = m2*l2*cos(d)
+let a21 = l1*cos(d)
+let a22 = l2
+let r1  = -m2*l2*w2^2*sin(d) - (m1 + m2)*g*sin(th1) + (u1 - u2)/l1
+let r2  = l1*w1^2*sin(d) - g*sin(th2) + u2/(m2*l2)
+let det = a11*a22 - a12*a21
+th1' = w1
+th2' = w2
+w1'  = (r1*a22 - a12*r2)/det
+w2'  = (a11*r2 - a21*r1)/det
+init th1 = 0, th2 = 0, w1 = 0, w2 = 0
+cost running = 0.5e-3*(u1^2 + u2^2)
+cost final   = 50*((th1 - pi)^2 + (th2 - pi)^2) + 5*(w1^2 + w2^2)
+horizon T = 5, dt = 0.01
+)", "rk4", 5.0},
 }};
 
 inline const Preset* find_preset(std::string_view name) {

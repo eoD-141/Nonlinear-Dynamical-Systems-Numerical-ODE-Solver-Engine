@@ -542,6 +542,22 @@ The gains K_k make the plan a local feedback law. On the P2 plan they bring an i
 ### ADR-28: Swing-up settings
 Li & Todorov give the pendulum's parameters and cost but not the horizon, time step or start states. The horizons are therefore mine and were fixed after one exploratory run. With |u| ≤ 2 N·m, T = 4 s ends in a local minimum short of upright (the torque is on its limit 99.8 % of the time), so the limited case uses T = 6 s and the 4 s case is reported as P2s. I have not shown whether a 4 s swing-up exists under this limit. Ten random initial control sequences for P2 all reached the same cost. The double pendulum and acrobot use unit parameters (Spong's acrobot parameters were not checked), |τ| ≤ 20 N·m and T = 5 s; both converge within 1000 iterations. The acrobot was meant as a best-effort case and it did swing up.
 
+### ADR-29: Controls and costs in the model language (v0.5 PR 2)
+The model language gained three statements (plan §7, decision T1): `control u in [lo, hi]`, `cost running = ...` / `cost final = ...`, and `horizon T = .., dt = ..`. Design choices:
+- **One tape language for dynamics and costs.** A control is one more tape slot (`Op::Control`), so f(t, x, u), its Jacobians and the costs are all evaluated by the same interpreter with `double`, `Dual<double>` or `Dual<Dual<double>>`. The cost tapes run after the shared `let` block, so costs can reuse helpers. The tape-derived ℓ, ℓ_u, ℓ_uu, φ_x and φ_xx equal the analytic quadratic cost to 1e-14 or better (`test_runtime_opt.cpp`).
+- **The final cost may not depend on a control,** directly or through a `let`; this is checked at compile time, since the terminal cost φ(x_K) is evaluated at the final state only and has no control argument.
+- **Limits are constant expressions** of the parameters, evaluated once at compile time, and must satisfy lower < upper. A limit that depends on a state would make the box QP's bounds change along the trajectory, which the solver does not support.
+- **Controls are zero elsewhere.** The other tabs and `nds_run` without `--ilqr` call `eval(t, x, dx)`, which evaluates with u = 0. A model with controls is never treated as partitioned, so Verlet and FR4 are not offered for it.
+- **No time-varying reference in the language.** The cost can use `t`, which covers time-varying targets written as expressions; tabulated references are not supported.
+
+### ADR-30: Run-time (N, M) dispatch, and what it costs to compile
+`runtime_opt.hpp` instantiates `ilqr<N, M>` for every N = 1..12 and M = 1..4 (48 instantiations) behind a function-pointer table, the same pattern as `runtime.hpp` (plan §7.2). Compiling that is not free: a translation unit that calls only `optimize()` took 33.6 s with M ≤ 4 against 20.8 s with M ≤ 2 (GCC 13.3, `-O3`, this container), and the test executable grew from 0.71 MB to 1.28 MB. M ≤ 4 (the plan's proposed limit) was kept so that typed-in models with up to four inputs work, although both presets need at most two. Including the header in every translation unit added about 2 s even when unused, so `nds.hpp` does not include it; `nds_run` and the Studio include it explicitly. With everything included, `apps/nds_run/main.cpp` now takes 108 s and `apps/studio/studio.cpp` 115 s to compile here (4 cores). If that becomes a problem, reducing M to 2 is the fallback the plan names.
+
+Typed-in models are interpreted, so the run-time path is slower than the compiled one with the same iterations: about 4.6× for the pendulum (58 ms vs 12.7 ms) and 8× for the double pendulum (1.89 s vs 230 ms), GCC 13.3 on this container. The README lists the runs.
+
+### ADR-31: Default iteration limit of the run-time path
+`IlqrOptions::max_iter` stays 200 in the library (decision T7), but `RuntimeOptConfig`, `nds_run --ilqr` and the Studio default to 1000. The typed-in double pendulum needs 341 iterations (as the compiled D1 does), and with 200 it would stop at "max iter" with a cost of 0.0143782 instead of 0.0143748. Problems that converge earlier stop earlier, so the higher limit costs nothing there. This is a change from T7 for the run-time path only.
+
 ### 8.1 Edge cases (v0.5)
 - **Non-finite rollout.** A forward pass that produces a non-finite state or cost counts as a rejected line-search step. A non-finite *initial* rollout stops the solver at once with that reason.
 - **μ above μ_max**, in the backward pass or after a failed line search, stops with `success = false` and the best trajectory so far.
