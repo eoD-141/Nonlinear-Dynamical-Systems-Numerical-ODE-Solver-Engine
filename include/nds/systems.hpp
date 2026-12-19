@@ -207,4 +207,88 @@ struct Duffing {
     double divergence() const { return -delta; }
 };
 
+// ---------------------------------------------------------------------------
+// Controlled systems (v0.5): f(t, x, u, dx), templated on T for both x and u
+// ---------------------------------------------------------------------------
+
+/// Torque-driven damped pendulum, angle theta from the DOWNWARD vertical (as SimplePendulum):
+///   theta'' = -(g/l) sin theta - mu/(m l^2) theta' + u/(m l^2),  x = (theta, theta'), u = torque.
+/// This is Li & Todorov (ICINCO 2004), Eqs. 33-34, with their angle x1 (from upright)
+/// replaced by theta = x1 + pi (sin(x1 + pi) = -sin x1). Defaults are their parameters:
+/// m = l = 1, g = 9.8, mu = 0.01. The swing-up goes from theta = 0 to theta = pi.
+struct ControlledPendulum {
+    double m = 1.0, l = 1.0, g = 9.8, mu = 0.01;
+
+    template <class T>
+    void operator()(double, const Vec<T, 2>& x, const Vec<T, 1>& u, Vec<T, 2>& dx) const {
+        using std::sin;
+        const double ml2 = m * l * l;
+        dx[0] = x[1];
+        dx[1] = -(g / l) * sin(x[0]) - (mu / ml2) * x[1] + u[0] / ml2;
+    }
+    /// E = m l^2 theta'^2 / 2 - m g l cos theta; dE/dt = -mu theta'^2 + u theta'.
+    template <class T>
+    T energy(const Vec<T, 2>& x) const {
+        using std::cos;
+        return 0.5 * m * l * l * x[1] * x[1] - m * g * l * cos(x[0]);
+    }
+};
+
+namespace detail {
+/// Double pendulum in Lagrangian form (as DoublePendulumLagrangian) with generalised
+/// forces Q1, Q2 on the absolute angles. A shoulder torque tau1 (ground -> link 1) and an
+/// elbow torque tau2 (link 1 -> link 2) do virtual work tau1 d(theta1) + tau2 d(theta2 - theta1),
+/// so Q1 = tau1 - tau2 and Q2 = tau2. The Euler-Lagrange equations are the ones of
+/// DoublePendulumLagrangian with the first divided by l1 and the second by m2 l2, so the
+/// forces enter as Q1 / l1 and Q2 / (m2 l2).
+template <class T>
+void double_pendulum_forced(double m1, double m2, double l1, double l2, double g, const Vec<T, 4>& x,
+                            const T& Q1, const T& Q2, Vec<T, 4>& dx) {
+    using std::cos; using std::sin;
+    const T d = x[0] - x[1];
+    const T cd = cos(d), sd = sin(d);
+    const T& w1 = x[2];
+    const T& w2 = x[3];
+    const double A11 = (m1 + m2) * l1, A22 = l2;
+    const T A12 = m2 * l2 * cd, A21 = l1 * cd;
+    const T r1 = -m2 * l2 * w2 * w2 * sd - (m1 + m2) * g * sin(x[0]) + Q1 / l1;
+    const T r2 = l1 * w1 * w1 * sd - g * sin(x[1]) + Q2 / (m2 * l2);
+    const T det = A11 * A22 - A12 * A21;
+    dx[0] = w1;
+    dx[1] = w2;
+    dx[2] = (r1 * A22 - A12 * r2) / det;
+    dx[3] = (A11 * r2 - A21 * r1) / det;
+}
+} // namespace detail
+
+/// Double pendulum with a shoulder torque u0 and an elbow torque u1,
+/// x = (theta1, theta2, omega1, omega2), absolute angles from the downward vertical.
+/// Input power: dE/dt = u0 omega1 + u1 (omega2 - omega1).
+struct ControlledDoublePendulum {
+    double m1 = 1.0, m2 = 1.0, l1 = 1.0, l2 = 1.0, g = 9.81;
+
+    template <class T>
+    void operator()(double, const Vec<T, 4>& x, const Vec<T, 2>& u, Vec<T, 4>& dx) const {
+        detail::double_pendulum_forced(m1, m2, l1, l2, g, x, T(u[0] - u[1]), u[1], dx);
+    }
+    double energy(const State<4>& x) const {
+        return DoublePendulumLagrangian{m1, m2, l1, l2, g}.energy(x);
+    }
+};
+
+/// Acrobot: the same double pendulum with the elbow torque only (u0 = tau2, tau1 = 0).
+/// Underactuated swing-up benchmark (M. W. Spong, IEEE Control Systems 15(1), 1995);
+/// parameters here are the library's unit defaults, not Spong's.
+struct Acrobot {
+    double m1 = 1.0, m2 = 1.0, l1 = 1.0, l2 = 1.0, g = 9.81;
+
+    template <class T>
+    void operator()(double, const Vec<T, 4>& x, const Vec<T, 1>& u, Vec<T, 4>& dx) const {
+        detail::double_pendulum_forced(m1, m2, l1, l2, g, x, T(-u[0]), u[0], dx);
+    }
+    double energy(const State<4>& x) const {
+        return DoublePendulumLagrangian{m1, m2, l1, l2, g}.energy(x);
+    }
+};
+
 } // namespace nds::systems
