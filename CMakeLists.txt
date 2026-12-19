@@ -45,6 +45,10 @@ if(NDS_BUILD_EXAMPLES)
   add_executable(stability_demo examples/stability_demo.cpp)
   target_link_libraries(stability_demo PRIVATE nds::nds)
   nds_set_project_options(stability_demo)
+
+  add_executable(duffing_chaos examples/duffing_chaos.cpp)
+  target_link_libraries(duffing_chaos PRIVATE nds::nds)
+  nds_set_project_options(duffing_chaos)
 endif()
 
 # ---- tests ---------------------------------------------------------------
