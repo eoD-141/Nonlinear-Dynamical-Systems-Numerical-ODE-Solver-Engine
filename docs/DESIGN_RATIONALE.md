@@ -520,6 +520,38 @@ Added as a Poincaré demo (C10): $H = \tfrac12(p_x^2+p_y^2) + \tfrac12(x^2+y^2) 
 
 ---
 
+## 8. v0.5.0 additions: trajectory optimisation with iLQR
+
+The plan, with sources and the decisions T1–T11, is `plans/v0.5.0-plan.md`. This section records what was built and what was measured.
+
+### ADR-23: iLQR in Tassa's Q-function form, not DDP
+Li & Todorov (ICINCO 2004) introduced iLQR with a Riccati-like recursion written for a quadratic cost and no regularisation or line search. The engine uses the Q-function form of Tassa, Erez & Todorov (IROS 2012, Eqs. 5, 10, 11) instead, because it covers general costs, regularisation and control limits in one recursion (T2). The second derivatives of the dynamics are left out (their Eqs. 5c–5e without the tensor terms), which is the Gauss–Newton approximation that defines iLQR; full DDP would need second derivatives of the RK4 map, i.e. nested duals through every step. I expected Tassa's form with μ = 0 and α = 1 to be algebraically equal to Li & Todorov's recursion for their cost, but did not prove it; the LQ test instead checks the implementation against an independent batch solution (one iteration, controls equal to 1e-10).
+
+### ADR-24: Discretise, then differentiate
+x_{k+1} = F(x_k, u_k) is one RK4 step with zero-order hold, and A, B are the exact Jacobians of that step from N + M dual sweeps (T3). The optimiser therefore sees a gradient that is exact for the problem it solves (the adjoint gradient matches central differences to 1e-9), and the tests can use tight tolerances. The price is that the plan is optimal for the RK4 model, not for the ODE. The benchmark measures the gap with a DP45 re-simulation: under 10⁻⁶ for the pendulum, 0.08–0.1 rad for the double pendulum and acrobot, whose upright target is unstable. An explicit-Euler model, offered only as `ZohMethod::Euler` for comparison, optimises just as easily but its plan misses by 5.4 rad on the real dynamics.
+
+### ADR-25: Regularisation on V_xx and the line-search constants
+μ is added to V′_xx (Tassa 2012, Eq. 10), so it penalises deviation from the current state trajectory rather than control changes, and the "improved" value update keeps the recursion consistent when μ > 0. The schedule constants μ_min = 10⁻⁶ and Δ₀ = 2 are from the paper. The paper gives no values for the acceptance constant or the α schedule; c₁ = 10⁻⁴ (the usual Armijo constant, as for the Newton solver, Nocedal & Wright §3.1) and α halving up to 10 times are this library's choices, as are the stopping tests (relative decrease below 10⁻⁸, or max‖k‖∞ below 10⁻⁸ with μ = 0) and μ_max = 10¹⁰. The initial μ is 0, so linear-quadratic problems take one plain Gauss–Newton step.
+
+### ADR-26: Box-constrained QP for control limits
+The step at each time is the box QP of Tassa, Mansard & Todorov (ICRA 2014), solved by projected Newton with an Armijo search (γ = 0.1, from the paper; the backtracking factor 0.6 and the other small tolerances are mine) and warm-started from the previous iteration's step (T5). On the torque-limited pendulum (P2) it converges in 67 iterations; naive clamping in the forward pass stops after 6 accepted iterations at a cost about 2000 times higher (0.185 against 8.7e-5). Tassa et al. attribute this to the clamped step no longer being a descent direction. The rows of K for clamped controls are zero (Tassa 2014; Todorov & Li 2005). The measured consequence is in ADR-27.
+
+### ADR-27: What the feedback gains can and cannot do
+The gains K_k make the plan a local feedback law. On the P2 plan they bring an initial offset of 0.05 rad from an end error of 1.92 (open loop) down to 2.3e-4, and a 2 % mass error from 2.21 to 2.1e-2. With 10 % more mass they do not help (3.70 instead of 6.00): the plan uses the full ±2 N·m 60 % of the time and the gains of saturated controls are zero, so no correction is possible there. This is a property of the problem, not a bug, and the README says so. Re-planning from the measured state (MPC, Tassa 2012 §IV) is the fix and is left for a later milestone (T9).
+
+### ADR-28: Swing-up settings
+Li & Todorov give the pendulum's parameters and cost but not the horizon, time step or start states. The horizons are therefore mine and were fixed after one exploratory run. With |u| ≤ 2 N·m, T = 4 s ends in a local minimum short of upright (the torque is on its limit 99.8 % of the time), so the limited case uses T = 6 s and the 4 s case is reported as P2s. I have not shown whether a 4 s swing-up exists under this limit. Ten random initial control sequences for P2 all reached the same cost. The double pendulum and acrobot use unit parameters (Spong's acrobot parameters were not checked), |τ| ≤ 20 N·m and T = 5 s; both converge within 1000 iterations. The acrobot was meant as a best-effort case and it did swing up.
+
+### 8.1 Edge cases (v0.5)
+- **Non-finite rollout.** A forward pass that produces a non-finite state or cost counts as a rejected line-search step. A non-finite *initial* rollout stops the solver at once with that reason.
+- **μ above μ_max**, in the backward pass or after a failed line search, stops with `success = false` and the best trajectory so far.
+- **Initial controls outside the limits** are projected onto the box before the first rollout.
+- **Every control clamped at a time step**: the QP returns immediately and that step's gain is zero.
+- **Time-varying systems and costs** get t_k = t₀ + kh; the cost functions also receive the step index k.
+- **Symmetric matrices.** Q̃_uu and V_xx are symmetrised after each product to keep rounding asymmetry out of the Cholesky test.
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -555,3 +587,9 @@ Added for v0.4 (checked online for the v0.4 plan; see `plans/v0.4.0-plan.md` for
 - M. Hénon, C. Heiles, *Astron. J.* 69, 73–79, 1964.
 - L. F. Shampine, "Some practical Runge–Kutta formulas," *Math. Comp.* 46(173), 135–150, 1986 (as cited in SciPy `rk.py`; not re-read).
 - J. C. Sprott, Lyapunov exponent spectrum page; Brown APMA 0340 Duffing notes; Microsoft Learn `/openmp`.
+
+Added for v0.5 (checked online for the v0.5 plan; see `plans/v0.5.0-plan.md` for links and the equations used):
+- W. Li, E. Todorov, *Proc. ICINCO 2004*, 222–229. doi:10.5220/0001143902220229
+- Y. Tassa, T. Erez, E. Todorov, *Proc. IEEE/RSJ IROS 2012*, 4906–4913.
+- Y. Tassa, N. Mansard, E. Todorov, *Proc. IEEE ICRA 2014*, 1168–1175. doi:10.1109/ICRA.2014.6907001
+- E. Todorov, W. Li, *Proc. American Control Conference 2005*, 300–306.
