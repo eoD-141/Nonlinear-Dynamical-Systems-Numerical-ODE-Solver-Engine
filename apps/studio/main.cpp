@@ -4,8 +4,13 @@
 // Options (mainly for automated checks):
 //   --preset NAME        start with this example model
 //   --run                start a run immediately
-//   --tab N              show plot tab N (0 time series, 1 phase, 2 step size, 3 stability)
+//   --tab N              show plot tab N (0 time series, 1 phase, 2 step size, 3 stability,
+//                        4 Lyapunov, 5 Poincare, 6 bifurcation)
 //   --equilibrium        press "Find equilibrium" once at start
+//   --lyapunov | --section | --sweep   start that chaos tool with the preset's settings (v0.4)
+//   --sweep-n N          number of parameter values for --sweep;  --lyap1  also lambda_1 per value
+//   --rtol R --atol A    solver tolerances
+//   --param NAME=VALUE   parameter override (repeatable)
 //   --screenshot F.ppm   when the run has finished, save the window as a PPM image and exit
 //   --size WxH           window size in pixels (default 1440x900)
 
@@ -14,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -42,7 +48,10 @@ static bool save_ppm(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     std::string preset, shot;
-    bool run_now = false, eq_now = false;
+    bool run_now = false, eq_now = false, lyap_now = false, sec_now = false, sweep_now = false, lyap1 = false;
+    int sweep_n = 0;
+    double rtol = 0.0, atol = 0.0;
+    std::vector<std::pair<std::string, double>> params;
     int tab = -1, win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -50,6 +59,18 @@ int main(int argc, char** argv) {
         if (a == "--preset") preset = next();
         else if (a == "--run") run_now = true;
         else if (a == "--equilibrium") eq_now = true;
+        else if (a == "--lyapunov") lyap_now = true;
+        else if (a == "--section") sec_now = true;
+        else if (a == "--sweep") sweep_now = true;
+        else if (a == "--sweep-n") sweep_n = std::atoi(next().c_str());
+        else if (a == "--lyap1") lyap1 = true;
+        else if (a == "--rtol") rtol = std::atof(next().c_str());
+        else if (a == "--atol") atol = std::atof(next().c_str());
+        else if (a == "--param") {
+            const std::string kv = next();
+            const auto eq = kv.find('=');
+            if (eq != std::string::npos) params.emplace_back(kv.substr(0, eq), std::atof(kv.c_str() + eq + 1));
+        }
         else if (a == "--tab") tab = std::atoi(next().c_str());
         else if (a == "--screenshot") shot = next();
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &win_w, &win_h);
@@ -95,6 +116,17 @@ int main(int argc, char** argv) {
         }
         if (run_now) app.start_run();
         if (eq_now && app.model) app.eq = nds::find_equilibrium(*app.model, app.eq_guess, app.cfg.t0);
+        if (!params.empty()) {
+            for (const auto& [k, v] : params) app.param_overrides[k] = v;
+            app.recompile();
+        }
+        if (rtol > 0.0) app.cfg.rtol = rtol;
+        if (atol > 0.0) app.cfg.atol = atol;
+        if (sweep_n > 0) app.bif_n = sweep_n;
+        app.bif_lyap1 = lyap1;
+        if (lyap_now) app.start_lyapunov();
+        else if (sec_now) app.start_section();
+        else if (sweep_now) app.start_sweep();
         app.select_tab = tab;
         int frames_after_done = 0;
 
@@ -112,7 +144,7 @@ int main(int argc, char** argv) {
             glClearColor(0.1f, 0.1f, 0.12f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            if (!shot.empty() && !app.running() && ++frames_after_done > 5) {   // let plots auto-fit first
+            if (!shot.empty() && !app.running() && !app.chaos_running() && ++frames_after_done > 5) {   // let plots auto-fit first
                 const bool ok = save_ppm(shot, w, h);
                 std::fprintf(stderr, "%s %s\n", ok ? "wrote" : "could not write", shot.c_str());
                 break;

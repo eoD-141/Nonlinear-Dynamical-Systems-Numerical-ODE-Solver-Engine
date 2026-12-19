@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /// \file studio.hpp
-/// NDS Studio: the GUI where a user types an ODE system, picks a solver and sees plots (v0.3).
+/// NDS Studio: the GUI where a user types an ODE system, picks a solver and sees plots (v0.3;
+/// Lyapunov, Poincare and bifurcation tabs v0.4).
 /// The UI code here is independent of the window/renderer backend: main.cpp drives it with
 /// GLFW + OpenGL 3, and the smoke test drives it with Dear ImGui's null backend.
 
@@ -26,6 +27,22 @@ struct SharedRun {
     std::vector<double> x;          ///< row-major, dim values per time
     std::atomic<bool> done{false};
     nds::RunResult result;          ///< valid once done
+    double wall_ms = 0.0;
+};
+
+/// A chaos-tool job (Lyapunov, section or sweep) running on its own worker thread.
+enum class ChaosKind { None, Lyapunov, Section, Sweep };
+
+struct SharedChaos {
+    ChaosKind kind = ChaosKind::None;
+    std::atomic<bool> done{false};
+    std::atomic<bool> cancel{false};
+    std::atomic<int> permille{0};                ///< progress 0..1000 (Lyapunov, section)
+    std::atomic<std::size_t> sweep_done{0};      ///< values finished (sweep)
+    std::size_t sweep_total = 0;
+    std::optional<nds::RuntimeLyapunov> lyap;    ///< valid once done
+    std::optional<nds::RuntimeSectionResult> section;
+    std::optional<nds::RuntimeSweepResult> sweep;
     double wall_ms = 0.0;
 };
 
@@ -63,7 +80,39 @@ struct App {
     std::vector<double> eq_guess;
     std::optional<nds::RuntimeEquilibrium> eq;
 
-    int select_tab = -1;                         ///< set to 0..3 to switch the plot tab on the next frame
+    // ---- chaos tools (v0.4)
+    std::shared_ptr<SharedChaos> chaos;          ///< current or last chaos job
+    std::jthread chaos_worker;
+    std::vector<std::string> chaos_states;       ///< state names of the model the job used
+    std::string chaos_message;
+    // Lyapunov settings / result
+    bool lyap_full = true;
+    nds::chaos::LyapunovOptions lyap_opt;
+    std::optional<nds::RuntimeLyapunov> lyap_res;
+    // section settings / result
+    int sec_kind = 0;                            ///< 0 hyperplane, 1 maxima, 2 minima, 3 stroboscopic
+    int sec_var = 0;
+    double sec_value = 0.0;
+    int sec_dir = 0;                             ///< 0 up, 1 down, 2 both
+    std::string sec_period = "2*pi/w";
+    nds::chaos::SectionOptions sec_opt = [] { nds::chaos::SectionOptions o; o.max_points = 2000; o.t_max = 1e5; return o; }();
+    std::optional<nds::RuntimeSectionResult> sec_res;
+    int sec_px = 0, sec_py = 1;
+    // bifurcation settings / result
+    int bif_param = 0;
+    double bif_lo = 0.30, bif_hi = 0.35;
+    int bif_n = 200;
+    int bif_points = 100;
+    double bif_transient = 500.0;
+    bool bif_lyap1 = false, bif_follow = false;
+    int bif_threads = 0;
+    int bif_var = 0;
+    std::string bif_param_name;
+    std::optional<nds::RuntimeSweepResult> bif_res;
+    std::vector<double> bif_px, bif_py, bif_lp, bif_l1;   ///< plotted (decimated) data
+    int bif_view_var = -1;
+
+    int select_tab = -1;                         ///< set to 0..6 to switch the plot tab on the next frame
 
     // ---- files
     std::string model_path = "model.ode";
@@ -82,6 +131,20 @@ struct App {
     bool save_model(const std::string& path);
     bool load_model(const std::string& path);
     bool export_csv(const std::string& path);
+
+    // chaos tools
+    bool chaos_running() const;
+    bool start_lyapunov();
+    bool start_section();
+    bool start_sweep();
+    void cancel_chaos();
+    void pull_chaos();                           ///< collect a finished job's result
+    nds::RuntimeSection section_spec() const;    ///< from the section settings
+    void rebuild_bifurcation_view();
+    bool export_section_csv(const std::string& path);
+    bool export_sweep_csv(const std::string& path);
+    /// Load parameter value p of the last sweep into the editor's overrides and start a run.
+    void open_sweep_value(double p);
 };
 
 /// Draw one frame of the whole UI into the current ImGui context (call between NewFrame and Render).
