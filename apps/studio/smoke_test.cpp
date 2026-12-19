@@ -2,8 +2,10 @@
 // Headless smoke test for NDS Studio: drives the real UI code with Dear ImGui's null backend
 // (no window, no GPU). For every example model it runs the suggested solver, draws frames on
 // every plot tab while the solve runs, and checks the run finished without errors. Also
-// exercises the stability tab, CSV export and model save/load.
+// exercises the stability tab, CSV export and model save/load, and (v0.4) the Lyapunov,
+// Poincare and bifurcation tabs including cancel and click-through.
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <thread>
@@ -82,6 +84,89 @@ int main() {
         CHECK(!app.model.has_value());
         CHECK(!app.errors.empty());
         CHECK(!app.start_run());
+
+        // ---- chaos tabs (v0.4)
+        auto wait_chaos = [&](int tab) {
+            int n = 0;
+            while (app.chaos_running() || n < 3) {
+                app.select_tab = tab;
+                frame(app);
+                ++n;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            frame(app);
+            frame(app);
+        };
+        // Lyapunov: Lorenz full spectrum
+        app.load_preset(*nds::expr::find_preset("lorenz"));
+        app.lyap_opt.t_transient = 50.0;
+        app.lyap_opt.t_total = 1000.0;
+        CHECK(app.start_lyapunov());
+        wait_chaos(4);
+        CHECK(app.lyap_res && app.lyap_res->error.empty() && app.lyap_res->exponents.size() == 3);
+        CHECK(app.lyap_res && std::abs(app.lyap_res->exponents[0] - 0.906) < 0.05);
+        if (app.lyap_res) std::printf("lyapunov lorenz: %.4f %.4f %.4f  %s\n", app.lyap_res->exponents[0], app.lyap_res->exponents[1],
+                                      app.lyap_res->exponents[2], app.chaos_message.c_str());
+        // cancel a long Lyapunov run
+        app.lyap_opt.t_total = 1e7;
+        CHECK(app.start_lyapunov());
+        frame(app);
+        app.cancel_chaos();
+        frame(app);
+        CHECK(app.lyap_res && app.lyap_res->cancelled);
+        app.lyap_opt.t_total = 1000.0;
+
+        // Poincare: Lorenz maxima of z (preset default), Duffing stroboscopic, Henon-Heiles with FR4
+        CHECK(app.start_section());
+        wait_chaos(5);
+        CHECK(app.sec_res && app.sec_res->error.empty() && app.sec_res->x.size() == app.sec_opt.max_points);
+        app.load_preset(*nds::expr::find_preset("duffing_pd"));
+        CHECK(app.sec_kind == 3);
+        app.sec_opt.max_points = 300;
+        CHECK(app.start_section());
+        wait_chaos(5);
+        CHECK(app.sec_res && app.sec_res->error.empty() && app.sec_res->x.size() == 300);
+        app.load_preset(*nds::expr::find_preset("henon_heiles"));
+        for (std::size_t i = 0; i < nds::solver_table.size(); ++i)
+            if (nds::solver_table[i].kind == nds::SolverKind::ForestRuth4) app.solver_index = static_cast<int>(i);
+        app.cfg.h = 0.01;
+        CHECK(app.start_section());
+        wait_chaos(5);
+        CHECK(app.sec_res && app.sec_res->error.empty() && !app.sec_res->x.empty());
+        CHECK(app.export_section_csv((std::filesystem::temp_directory_path() / "nds_section_test.csv").string()));
+        if (app.sec_res) std::printf("section henon_heiles (fr4): %zu points  %s\n", app.sec_res->x.size(), app.chaos_message.c_str());
+
+        // Bifurcation: Duffing gamma sweep with lambda_1, then click-through to the editor
+        app.load_preset(*nds::expr::find_preset("duffing_pd"));
+        app.bif_n = 24;
+        app.bif_points = 32;
+        app.bif_transient = 300.0;
+        app.bif_lyap1 = true;
+        app.lyap_opt.t_transient = 50.0;
+        app.lyap_opt.t_total = 200.0;
+        CHECK(app.start_sweep());
+        wait_chaos(6);
+        CHECK(app.bif_res && app.bif_res->error.empty() && app.bif_res->result.points.size() == 24);
+        CHECK(!app.bif_px.empty() && app.bif_lp.size() == 24);
+        CHECK(app.export_sweep_csv((std::filesystem::temp_directory_path() / "nds_sweep_test.csv").string()));
+        if (app.bif_res) std::printf("sweep duffing_pd: %zu values, %zu plotted points, %s\n", app.bif_res->result.points.size(),
+                                     app.bif_px.size(), app.chaos_message.c_str());
+        app.bif_var = 1;
+        frame(app);
+        CHECK(app.bif_view_var == 1);
+        app.open_sweep_value(app.bif_res->result.points[3].p);
+        CHECK(app.param_overrides.count("gam") == 1 && app.param_overrides["gam"] == app.bif_res->result.points[3].p);
+        while (app.running()) frame(app);
+        frame(app);
+        CHECK(app.run && app.run->result.error.empty());
+        // cancel a sweep
+        app.bif_n = 2000;
+        app.bif_transient = 5000.0;
+        CHECK(app.start_sweep());
+        frame(app);
+        app.cancel_chaos();
+        frame(app);
+        CHECK(app.bif_res && app.bif_res->result.cancelled);
 
         // files
         const auto dir = std::filesystem::temp_directory_path();

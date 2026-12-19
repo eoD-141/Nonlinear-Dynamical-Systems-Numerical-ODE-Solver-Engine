@@ -83,7 +83,8 @@ v' = -d*v - a*x - b*x^3 + gam*cos(w*t)
 init x = 1, v = 0
 )", "dp45", 2000.0},
     {"henon_heiles", "Henon-Heiles (E = 1/8)", R"(# Henon & Heiles (1964): H = (px^2 + py^2)/2 + (x^2 + y^2)/2 + x^2 y - y^3/3
-# Partitioned, so Verlet / Forest-Ruth apply. px(0) is chosen so that H = E; section: x = 0 upwards
+# Partitioned, so Verlet / Forest-Ruth apply. px(0) is chosen so that H = E; section: x = 0 upwards.
+# y0 = 0.1 lies on a regular torus; y0 = -0.1 gives a chaotic orbit (lambda_1 about 0.06)
 param E = 1/8, y0 = 0.1
 x' = px
 y' = py
