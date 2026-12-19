@@ -3,8 +3,9 @@
 // (no window, no GPU). For every example model it runs the suggested solver, draws frames on
 // every plot tab while the solve runs, and checks the run finished without errors. Also
 // exercises the stability tab, CSV export and model save/load, and (v0.4) the Lyapunov,
-// Poincare and bifurcation tabs including cancel and click-through.
+// Poincare and bifurcation tabs including cancel and click-through, and (v0.5) the Optimise tab.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -167,6 +168,39 @@ int main() {
         app.cancel_chaos();
         frame(app);
         CHECK(app.bif_res && app.bif_res->result.cancelled);
+
+        // ---- Optimise tab (v0.5): typed-in torque-limited pendulum, then cancel, export, no-control model
+        app.load_preset(*nds::expr::find_preset("pendulum_swingup"));
+        CHECK(app.model && app.model->num_controls() == 1);
+        CHECK(std::abs(app.opt_T - 6.0) < 1e-12 && std::abs(app.opt_dt - 0.01) < 1e-12);
+        CHECK(app.start_optimise());
+        wait_chaos(7);
+        CHECK(app.opt_res && app.opt_res->error.empty() && app.opt_res->success);
+        CHECK(app.opt_res && std::abs(app.opt_res->cost - 8.70265e-05) < 1e-9);
+        if (app.opt_res) {
+            const auto& r = *app.opt_res;
+            const double th = r.x[r.x.size() - 2], w = r.x.back();
+            CHECK(std::abs(th - 3.14159265358979) < 0.05 && std::abs(w) < 0.05);
+            double umax = 0.0;
+            for (double u : r.u) umax = std::max(umax, std::abs(u));
+            CHECK(umax <= 2.0 + 1e-12);
+            std::printf("optimise pendulum_swingup: %zu iterations, J %.6e, theta(T) %.4f, |u|max %.3f  %s\n", r.iterations, r.cost, th,
+                        umax, app.chaos_message.c_str());
+        }
+        for (int k = 0; k < 4; ++k) { app.opt_play = true; app.select_tab = 7; frame(app); }
+        CHECK(app.export_optimise_csv((std::filesystem::temp_directory_path() / "nds_optimise_test.csv").string()));
+        app.load_preset(*nds::expr::find_preset("double_pendulum_swingup"));
+        app.opt_max_iter = 100000;
+        CHECK(app.start_optimise());
+        frame(app);
+        app.cancel_chaos();
+        wait_chaos(7);
+        CHECK(app.opt_res && app.opt_res->cancelled);
+        app.load_preset(*nds::expr::find_preset("lorenz"));
+        CHECK(!app.start_optimise());
+        app.select_tab = 7;
+        frame(app);
+        frame(app);
 
         // files
         const auto dir = std::filesystem::temp_directory_path();

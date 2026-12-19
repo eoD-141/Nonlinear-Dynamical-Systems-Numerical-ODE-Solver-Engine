@@ -25,6 +25,14 @@
 //   --sweep NAME=LO:HI:N        bifurcation sweep of a parameter, sampled with the section option above
 //       --lyap1  also compute lambda_1 per value;  --threads N;  --follow (start each value from the last state)
 //   --out FILE.csv              section: t, states;  sweep: p, states (one row per sample);  lyapunov: history
+//
+// Trajectory optimisation (v0.5), for models with control / cost / horizon statements:
+//   --ilqr                      optimise the controls with iLQR (box limits from the model's control lines)
+//       --horizon T  --dt H     override the model's horizon;  --max-iter N (default 1000)
+//       --clamp                 clamp in the forward pass instead of the box QP (comparison only)
+//       --no-limits             ignore the control limits;  --random-init SEED  random initial controls
+//       --iterations            print one line per iteration
+//   --out FILE.csv              t, states, controls (the last row repeats the last control)
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +49,7 @@
 #include <vector>
 
 #include "nds/nds.hpp"
+#include "nds/runtime_opt.hpp"
 
 namespace {
 
@@ -53,6 +62,8 @@ int usage(const char* msg = nullptr) {
                  "       nds_run ... --lyapunov full|max [--transient T] [--average T] [--tau T]\n"
                  "       nds_run ... (--section VAR=VALUE[:up|down|both] | --maxima VAR | --minima VAR | --strobe EXPR)\n"
                  "                   [--points N] [--transient T] [--t-max T] [--sweep NAME=LO:HI:N [--lyap1] [--threads N] [--follow]]\n"
+                 "       nds_run ... --ilqr [--horizon T] [--dt H] [--max-iter N] [--clamp] [--no-limits]\n"
+                 "                   [--random-init SEED] [--iterations]\n"
                  "       nds_run --list-presets | --print-preset NAME\n"
                  "solvers:");
     for (const auto& s : nds::solver_table) std::fprintf(stderr, " %.*s", static_cast<int>(s.key.size()), s.key.data());
@@ -268,6 +279,11 @@ int main(int argc, char** argv) {
     std::size_t points = 1000;
     bool lyap1 = false, follow = false, rtol_given = false, atol_given = false;
     int threads = 0;
+    // v0.5 iLQR options
+    bool want_ilqr = false, ilqr_clamp = false, ilqr_no_limits = false, ilqr_print_iters = false;
+    double horizon = 0.0, ilqr_dt = 0.0;
+    std::size_t max_iter = 1000;
+    long random_seed = -1;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -318,6 +334,14 @@ int main(int argc, char** argv) {
         else if (a == "--out") out_path = val("--out");
         else if (a == "--stride") stride = static_cast<std::size_t>(std::max(1.0, num("--stride")));
         else if (a == "--check") check_only = true;
+        else if (a == "--ilqr") want_ilqr = true;
+        else if (a == "--horizon") horizon = num("--horizon");
+        else if (a == "--dt") ilqr_dt = num("--dt");
+        else if (a == "--max-iter") max_iter = static_cast<std::size_t>(std::max(1.0, num("--max-iter")));
+        else if (a == "--clamp") ilqr_clamp = true;
+        else if (a == "--no-limits") ilqr_no_limits = true;
+        else if (a == "--random-init") random_seed = static_cast<long>(num("--random-init"));
+        else if (a == "--iterations") ilqr_print_iters = true;
         else if (a == "--param" || a == "--init") {
             std::string name;
             double v;
@@ -378,6 +402,14 @@ int main(int argc, char** argv) {
             std::printf(" %s=%g", model.param_names()[i].c_str(), model.param_values()[i]);
         std::printf("\ntime-dependent: %s, partitioned (Verlet/FR4 usable): %s, tape: %zu instructions\n",
                     model.depends_on_time() ? "yes" : "no", model.partitioned() ? "yes" : "no", model.tape_size());
+        if (model.num_controls() > 0) {
+            std::printf("controls (%zu):", model.num_controls());
+            for (std::size_t i = 0; i < model.num_controls(); ++i)
+                std::printf(" %s in [%g, %g]", model.control_names()[i].c_str(), model.control_lo()[i], model.control_hi()[i]);
+            std::printf("\ncost: running %s, final %s; horizon T = %g, dt = %g%s\n", model.has_running_cost() ? "yes" : "no",
+                        model.has_final_cost() ? "yes" : "no", model.horizon_T(), model.horizon_dt(),
+                        model.has_horizon() ? "" : " (defaults)");
+        }
         return 0;
     }
 
@@ -392,6 +424,51 @@ int main(int argc, char** argv) {
         std::printf("type: %s  (stable %zu, centre %zu, unstable %zu)\n", std::string(nds::to_string(e.type)).c_str(),
                     e.n_stable, e.n_center, e.n_unstable);
         return e.converged ? 0 : 1;
+    }
+
+    // ---------------------------------------------------------------- iLQR (v0.5)
+    if (want_ilqr) {
+        nds::RuntimeOptConfig oc;
+        oc.T = horizon;
+        oc.dt = ilqr_dt;
+        oc.t0 = cfg.t0;
+        oc.x0 = x0;
+        oc.max_iter = max_iter;
+        oc.use_limits = !ilqr_no_limits;
+        if (ilqr_clamp) oc.limit_method = nds::opt::LimitMethod::Clamp;
+        if (random_seed >= 0) { oc.init = nds::RuntimeOptConfig::Init::Random; oc.seed = static_cast<unsigned>(random_seed); }
+        auto print_iter = [&](const nds::opt::IlqrIteration& l) {
+            std::printf("  iter %4zu  J = %.10g  alpha = %-9g mu = %-9g max|k| = %.2e%s\n", l.iter, l.cost, l.alpha, l.mu,
+                        l.k_max, l.alpha == 0.0 ? "  (rejected)" : "");
+        };
+        const auto r = nds::optimize(model, oc, nullptr,
+                                     ilqr_print_iters ? std::function<void(const nds::opt::IlqrIteration&)>(print_iter)
+                                                      : std::function<void(const nds::opt::IlqrIteration&)>());
+        if (!r.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", r.error.c_str()); return 1; }
+        const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+        std::printf("iLQR (%s): %s after %zu iterations, J = %.10g (initial %.10g), %zu steps of %g, %.1f ms\n",
+                    ilqr_clamp ? "clamping" : "box QP", r.stop_reason.c_str(), r.iterations, r.cost, r.initial_cost, K,
+                    r.t.size() > 1 ? r.t[1] - r.t[0] : 0.0, r.wall_ms);
+        std::printf("x(%g) =", r.t.back());
+        for (std::size_t i = 0; i < n; ++i) std::printf(" %s=%.12g", names[i].c_str(), r.x[K * n + i]);
+        std::printf("\nf evals %zu, dual sweeps %zu\n", r.f_evals, r.dual_sweeps);
+        if (!out_path.empty()) {
+            std::ofstream out(out_path);
+            if (!out) { std::fprintf(stderr, "nds_run: cannot write %s\n", out_path.c_str()); return 1; }
+            out << std::setprecision(std::numeric_limits<double>::max_digits10);
+            out << 't';
+            for (const auto& nm : names) out << ',' << nm;
+            for (const auto& nm : model.control_names()) out << ',' << nm;
+            out << '\n';
+            for (std::size_t k = 0; k <= K; ++k) {
+                out << r.t[k];
+                for (std::size_t i = 0; i < n; ++i) out << ',' << r.x[k * n + i];
+                const std::size_t ku = std::min(k, K - 1);
+                for (std::size_t j = 0; j < m; ++j) out << ',' << r.u[ku * m + j];
+                out << '\n';
+            }
+        }
+        return r.success ? 0 : 1;
     }
 
     // ---------------------------------------------------------------- chaos tools (v0.4)
