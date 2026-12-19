@@ -595,7 +595,9 @@ On the laptop the speedup flattens between 16 and 20 threads. Compiling the mode
 | D1 | double pendulum, 2 torques, \|τ\| ≤ 20, T = 5 s | 341 | rel tol | 1.437e-2 | 7.2e-4 | 354 ms | 6.48 | 0 % | 8.2e-2 |
 | A1 | acrobot, elbow torque only, \|τ\| ≤ 20, T = 5 s | 536 | rel tol | 2.274e-2 | 6.5e-3 | 355 ms | 10.14 | 0 % | 1.0e-1 |
 
-End error is the largest of |angle − π| (mod 2π) and |rate| at t = T. DP45 gap is the largest difference between the optimised RK4 trajectory and a DP45 re-simulation (rtol 10⁻¹⁰) of the same piecewise-constant controls. Wall times are single runs on a cloud container.
+End error is the largest of |angle − π| (mod 2π) and |rate| at t = T. DP45 gap is the largest difference between the optimised RK4 trajectory and a DP45 re-simulation (rtol 10⁻¹⁰) of the same piecewise-constant controls. The table is from GCC 13.3 (`-O3`); wall times are single runs on a cloud container.
+
+**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run) gives the same iteration counts, costs and end errors for every pendulum case, and the same restart and tracking tables digit for digit. The double pendulum and acrobot differ slightly: D1 takes 344 iterations (GCC 341) and A1 590 (GCC 536), with the same final costs to 5 or 6 digits (A1: 0.0227378 vs 0.022738) and end errors 7.212e-4 and 6.487e-3. These two runs need hundreds of iterations, so rounding differences between the compilers' math libraries grow over the iterations; the solutions they reach are the same to the printed precision. Times on MSVC: P1 6.6 ms, P2 17.6 ms, D1 380 ms, A1 465 ms.
 
 What the table shows:
 - **Discretisation matters.** P1e optimises the Euler model just as well (lower J, small end error), but the real dynamics driven by those controls end 5.4 rad away. The RK4 plans stay within 10⁻⁶ of DP45 for the pendulum. For the double pendulum and acrobot the gap is 0.08 to 0.1 rad: near the upright position the system is unstable, so the RK4 error at h = 0.01 is amplified. In practice the feedback gains, not the open-loop plan, have to absorb this.
