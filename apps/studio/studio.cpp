@@ -22,7 +22,10 @@ namespace studio {
 
 App::App() { load_preset(nds::expr::presets[0]); }
 
-App::~App() { cancel_run(); }
+App::~App() {
+    cancel_run();
+    cancel_chaos();
+}
 
 void App::load_preset(const nds::expr::Preset& p) {
     source = std::string(p.source);
@@ -35,6 +38,37 @@ void App::load_preset(const nds::expr::Preset& p) {
     cfg.t0 = 0.0;
     cfg.t1 = p.t1;
     recompile();
+    // sensible chaos-tool settings for the examples
+    auto param_index = [&](const char* n) {
+        if (!model) return 0;
+        const auto& names = model->param_names();
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (names[i] == n) return static_cast<int>(i);
+        return 0;
+    };
+    sec_kind = 0; sec_var = 0; sec_value = 0.0; sec_dir = 0;
+    sec_opt.t_transient = 0.0;
+    bif_var = 0;
+    if (p.name == "lorenz") {
+        sec_kind = 1; sec_var = 2; sec_opt.t_transient = 50.0;
+        bif_param = param_index("rho"); bif_lo = 20.0; bif_hi = 200.0; bif_transient = 100.0; bif_var = 2;
+    } else if (p.name == "duffing" || p.name == "duffing_pd") {
+        sec_kind = 3; sec_period = "2*pi/w"; sec_opt.t_transient = 500.0;
+        bif_param = param_index("gam"); bif_lo = p.name == "duffing_pd" ? 0.30 : 0.2; bif_hi = p.name == "duffing_pd" ? 0.35 : 0.65;
+        bif_transient = 1500.0;
+    } else if (p.name == "rossler") {
+        sec_kind = 1; sec_var = 0; sec_opt.t_transient = 100.0;
+        bif_param = param_index("c"); bif_lo = 2.0; bif_hi = 6.0; bif_transient = 200.0;
+    } else if (p.name == "henon_heiles") {
+        sec_kind = 0; sec_var = 0; sec_value = 0.0; sec_dir = 0;
+        sec_px = 1; sec_py = 3;
+        bif_param = param_index("E"); bif_lo = 0.02; bif_hi = 0.16; bif_transient = 0.0; bif_var = 1;
+    } else {
+        bif_param = 0; bif_lo = model && !model->param_values().empty() ? model->param_values()[0] * 0.5 : 0.0;
+        bif_hi = model && !model->param_values().empty() ? model->param_values()[0] * 1.5 : 1.0;
+        bif_transient = 100.0;
+    }
+    if (p.name != "henon_heiles") { sec_px = 0; sec_py = 1; }
 }
 
 void App::recompile() {
@@ -171,6 +205,249 @@ bool App::export_csv(const std::string& path) {
     }
     file_message = "Wrote " + std::to_string(t.size()) + " rows to " + path;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Chaos tools (v0.4)
+// ---------------------------------------------------------------------------
+
+bool App::chaos_running() const { return chaos && !chaos->done.load(); }
+
+void App::cancel_chaos() {
+    if (chaos) chaos->cancel.store(true);
+    if (chaos_worker.joinable()) chaos_worker.join();
+    pull_chaos();
+}
+
+nds::RuntimeSection App::section_spec() const {
+    nds::RuntimeSection r;
+    switch (sec_kind) {
+        case 1: r.kind = nds::chaos::SectionKind::Maxima; break;
+        case 2: r.kind = nds::chaos::SectionKind::Minima; break;
+        case 3: r.kind = nds::chaos::SectionKind::Stroboscopic; break;
+        default: r.kind = nds::chaos::SectionKind::Hyperplane; break;
+    }
+    r.var = static_cast<std::size_t>(std::max(0, sec_var));
+    r.offset = sec_value;
+    r.direction = sec_dir == 0 ? 1 : sec_dir == 1 ? -1 : 0;
+    r.period_expr = sec_period;
+    return r;
+}
+
+namespace {
+std::shared_ptr<SharedChaos> new_job(ChaosKind k) {
+    auto j = std::make_shared<SharedChaos>();
+    j->kind = k;
+    return j;
+}
+} // namespace
+
+bool App::start_lyapunov() {
+    if (chaos_running() || !model) return false;
+    auto j = new_job(ChaosKind::Lyapunov);
+    chaos = j;
+    chaos_states = model->state_names();
+    chaos_message.clear();
+    const nds::expr::Model m = *model;
+    const std::vector<double> init = x0;
+    const double t0 = cfg.t0;
+    const bool full = lyap_full;
+    nds::chaos::LyapunovOptions o = lyap_opt;
+    if (nds::solver_table[static_cast<std::size_t>(solver_index)].kind == nds::SolverKind::RK4) {
+        o.solver = nds::chaos::LyapunovSolver::RK4;
+        o.h = cfg.h;
+    }
+    else o.solver = nds::chaos::LyapunovSolver::DP45;
+    chaos_worker = std::jthread([j, m, init, t0, full, o] {
+        const auto c0 = std::chrono::steady_clock::now();
+        j->lyap = nds::lyapunov(m, init, t0, full, o, [&](double f) {
+            j->permille.store(static_cast<int>(f * 1000.0));
+            return !j->cancel.load();
+        });
+        j->wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+        j->done.store(true);
+    });
+    return true;
+}
+
+bool App::start_section() {
+    if (chaos_running() || !model) return false;
+    auto j = new_job(ChaosKind::Section);
+    chaos = j;
+    chaos_states = model->state_names();
+    chaos_message.clear();
+    const nds::expr::Model m = *model;
+    const std::vector<double> init = x0;
+    nds::RunConfig c = cfg;
+    c.solver = nds::solver_table[static_cast<std::size_t>(solver_index)].kind;
+    const nds::RuntimeSection sec = section_spec();
+    const nds::chaos::SectionOptions so = sec_opt;
+    chaos_worker = std::jthread([j, m, init, c, sec, so] {
+        const auto c0 = std::chrono::steady_clock::now();
+        j->section = nds::poincare(m, c, init, sec, so, [&](double f) {
+            j->permille.store(static_cast<int>(std::min(1.0, f) * 1000.0));
+            return !j->cancel.load();
+        });
+        j->wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+        j->done.store(true);
+    });
+    return true;
+}
+
+bool App::start_sweep() {
+    if (chaos_running() || !model || model->param_names().empty()) return false;
+    if (bif_n < 1 || bif_points < 1) return false;
+    auto j = new_job(ChaosKind::Sweep);
+    chaos = j;
+    chaos_states = model->state_names();
+    chaos_message.clear();
+    bif_param_name = model->param_names()[static_cast<std::size_t>(std::clamp(bif_param, 0, static_cast<int>(model->param_names().size()) - 1))];
+    nds::RuntimeSweepConfig sc;
+    sc.param = bif_param_name;
+    sc.values = nds::chaos::linspace(bif_lo, bif_hi, static_cast<std::size_t>(bif_n));
+    sc.overrides = param_overrides;
+    sc.overrides.erase(bif_param_name);
+    sc.x0 = x0;
+    sc.run = cfg;
+    sc.run.solver = nds::solver_table[static_cast<std::size_t>(solver_index)].kind;
+    sc.section = section_spec();
+    sc.samples = sec_opt;
+    sc.samples.t_transient = bif_transient;
+    sc.samples.max_points = static_cast<std::size_t>(bif_points);
+    sc.lyapunov1 = bif_lyap1;
+    sc.lyap = lyap_opt;
+    sc.lyap.t_total = std::min(lyap_opt.t_total, 2000.0);   // keep per-value cost bounded
+    sc.sweep.mode = bif_follow ? nds::chaos::SweepMode::Follow : nds::chaos::SweepMode::Restart;
+    sc.sweep.threads = bif_threads;
+    j->sweep_total = sc.values.size();
+    const std::string src = compiled_source;
+    chaos_worker = std::jthread([j, sc, src]() mutable {
+        sc.sweep.cancel = &j->cancel;
+        sc.sweep.progress = &j->sweep_done;
+        const auto c0 = std::chrono::steady_clock::now();
+        j->sweep = nds::bifurcation(src, sc);
+        j->wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+        j->done.store(true);
+    });
+    return true;
+}
+
+void App::pull_chaos() {
+    if (!chaos || !chaos->done.load()) return;
+    if (chaos_worker.joinable()) chaos_worker.join();
+    char buf[200];
+    switch (chaos->kind) {
+        case ChaosKind::Lyapunov:
+            if (chaos->lyap) {
+                lyap_res = std::move(chaos->lyap);
+                chaos->lyap.reset();
+                if (!lyap_res->error.empty()) chaos_message = "Error: " + lyap_res->error;
+                else if (lyap_res->cancelled) chaos_message = "Cancelled: the values shown are averages up to the cancel.";
+                else if (!lyap_res->success) chaos_message = "The integration failed (step size or step limit).";
+                else { std::snprintf(buf, sizeof buf, "Done in %.1f s.", chaos->wall_ms / 1000.0); chaos_message = buf; }
+            }
+            break;
+        case ChaosKind::Section:
+            if (chaos->section) {
+                sec_res = std::move(chaos->section);
+                chaos->section.reset();
+                if (!sec_res->error.empty()) chaos_message = "Error: " + sec_res->error;
+                else {
+                    std::snprintf(buf, sizeof buf, "%s%zu points in %.1f s.", sec_res->cancelled ? "Cancelled: " : "",
+                                  sec_res->x.size(), chaos->wall_ms / 1000.0);
+                    chaos_message = buf;
+                    if (sec_res->x.empty())
+                        chaos_message += " No crossings: check the section value and direction, the transient and t max.";
+                }
+            }
+            break;
+        case ChaosKind::Sweep:
+            if (chaos->sweep) {
+                bif_res = std::move(chaos->sweep);
+                chaos->sweep.reset();
+                if (!bif_res->error.empty()) chaos_message = "Error: " + bif_res->error;
+                else {
+                    std::size_t errs = 0;
+                    std::string first;
+                    for (const auto& p : bif_res->result.points)
+                        if (!p.error.empty()) { if (first.empty()) first = p.error; ++errs; }
+                    std::snprintf(buf, sizeof buf, "%s%zu values on %d thread(s) in %.1f s (model compiles %.0f ms).",
+                                  bif_res->result.cancelled ? "Cancelled: " : "", bif_res->result.points.size(),
+                                  bif_res->result.threads_used, bif_res->wall_ms / 1000.0, bif_res->compile_ms);
+                    chaos_message = buf;
+                    if (errs) chaos_message += " " + std::to_string(errs) + " value(s) failed, first: " + first;
+                }
+                bif_view_var = -1;
+                rebuild_bifurcation_view();
+            }
+            break;
+        case ChaosKind::None: break;
+    }
+}
+
+void App::rebuild_bifurcation_view() {
+    if (!bif_res || bif_view_var == bif_var) return;
+    bif_px.clear(); bif_py.clear(); bif_lp.clear(); bif_l1.clear();
+    std::size_t total = 0;
+    for (const auto& p : bif_res->result.points) total += p.samples.size();
+    const std::size_t nvals = std::max<std::size_t>(1, bif_res->result.points.size());
+    // decimate per parameter value so that at most kMaxPlotPoints are drawn
+    const std::size_t per_value = std::max<std::size_t>(1, kMaxPlotPoints / nvals);
+    const auto v = static_cast<std::size_t>(std::max(0, bif_var));
+    for (const auto& p : bif_res->result.points) {
+        if (!p.done) continue;
+        const std::size_t k = std::max<std::size_t>(1, (p.samples.size() + per_value - 1) / per_value);
+        for (std::size_t i = 0; i < p.samples.size(); i += k)
+            if (v < p.samples[i].size()) { bif_px.push_back(p.p); bif_py.push_back(p.samples[i][v]); }
+        if (p.has_lambda1) { bif_lp.push_back(p.p); bif_l1.push_back(p.lambda1); }
+    }
+    (void)total;
+    bif_view_var = bif_var;
+}
+
+bool App::export_section_csv(const std::string& path) {
+    if (!sec_res || sec_res->x.empty()) { file_message = "No section points yet"; return false; }
+    std::ofstream f(path);
+    if (!f) { file_message = "Cannot write " + path; return false; }
+    f << std::setprecision(std::numeric_limits<double>::max_digits10) << 't';
+    for (const auto& n : chaos_states) f << ',' << n;
+    f << '\n';
+    for (std::size_t i = 0; i < sec_res->x.size(); ++i) {
+        f << sec_res->t[i];
+        for (double v : sec_res->x[i]) f << ',' << v;
+        f << '\n';
+    }
+    file_message = "Wrote " + std::to_string(sec_res->x.size()) + " section points to " + path;
+    return true;
+}
+
+bool App::export_sweep_csv(const std::string& path) {
+    if (!bif_res) { file_message = "No sweep yet"; return false; }
+    std::ofstream f(path);
+    if (!f) { file_message = "Cannot write " + path; return false; }
+    f << std::setprecision(std::numeric_limits<double>::max_digits10) << bif_param_name;
+    for (const auto& n : chaos_states) f << ',' << n;
+    f << ",lambda1\n";
+    std::size_t rows = 0;
+    for (const auto& p : bif_res->result.points)
+        for (const auto& row : p.samples) {
+            f << p.p;
+            for (double v : row) f << ',' << v;
+            f << ',' << (p.has_lambda1 ? p.lambda1 : std::numeric_limits<double>::quiet_NaN()) << '\n';
+            ++rows;
+        }
+    file_message = "Wrote " + std::to_string(rows) + " rows to " + path;
+    return true;
+}
+
+void App::open_sweep_value(double p) {
+    if (bif_param_name.empty() || !model) return;
+    const auto& names = model->param_names();
+    if (std::find(names.begin(), names.end(), bif_param_name) == names.end()) return;
+    param_overrides[bif_param_name] = p;
+    recompile();
+    if (!running()) start_run();
+    select_tab = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -418,12 +695,255 @@ void draw_stability(App& a) {
     }
 }
 
+// ---- chaos tabs (v0.4) ------------------------------------------------------
+
+/// Progress bar + Cancel for the running chaos job of kind k; returns true if one is running.
+bool chaos_status(App& a, ChaosKind k) {
+    const bool busy = a.chaos_running();
+    if (busy && a.chaos->kind == k) {
+        float frac;
+        std::string label;
+        if (k == ChaosKind::Sweep) {
+            const auto d = a.chaos->sweep_done.load();
+            frac = a.chaos->sweep_total ? static_cast<float>(d) / static_cast<float>(a.chaos->sweep_total) : 0.0f;
+            label = std::to_string(d) + " / " + std::to_string(a.chaos->sweep_total) + " values";
+        } else {
+            frac = static_cast<float>(a.chaos->permille.load()) / 1000.0f;
+            label = std::to_string(static_cast<int>(frac * 100.0f)) + " %";
+        }
+        ImGui::ProgressBar(frac, ImVec2(300, 0), label.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel##chaos")) a.cancel_chaos();
+    } else if (a.chaos && a.chaos->done.load() && a.chaos->kind == k && !a.chaos_message.empty()) {
+        ImGui::TextWrapped("%s", a.chaos_message.c_str());
+    }
+    return busy;
+}
+
+void state_combo(const char* label, int& idx, const std::vector<std::string>& names, float width = 120.0f) {
+    if (names.empty()) return;
+    idx = std::clamp(idx, 0, static_cast<int>(names.size()) - 1);
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::BeginCombo(label, names[static_cast<std::size_t>(idx)].c_str())) {
+        for (std::size_t j = 0; j < names.size(); ++j)
+            if (ImGui::Selectable(names[j].c_str(), idx == static_cast<int>(j))) idx = static_cast<int>(j);
+        ImGui::EndCombo();
+    }
+}
+
+void draw_lyapunov(App& a) {
+    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
+    ImGui::TextWrapped("Integrates the orbit with its variational equations (exact Jacobian-vector products) and "
+                       "re-orthonormalizes the deviation vectors every tau (Benettin et al. 1980). Starts from the "
+                       "initial values on the left. Uses DP45 (rtol/atol below), or RK4 with step h if RK4 is the "
+                       "selected solver.");
+    ImGui::Checkbox("full spectrum", &a.lyap_full);
+    help_marker("Off: only the largest exponent lambda_1 (one Jacobian-vector sweep per step instead of N).");
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("transient", &a.lyap_opt.t_transient, 0, 0, "%.6g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("averaging time", &a.lyap_opt.t_total, 0, 0, "%.6g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(90); ImGui::InputDouble("tau", &a.lyap_opt.tau, 0, 0, "%.4g");
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("rtol##ly", &a.lyap_opt.ode.rtol, 0, 0, "%.1e"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("atol##ly", &a.lyap_opt.ode.atol, 0, 0, "%.1e");
+    ImGui::BeginDisabled(a.chaos_running());
+    if (ImGui::Button("Compute exponents", ImVec2(180, 0))) a.start_lyapunov();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    chaos_status(a, ChaosKind::Lyapunov);
+
+    if (!a.lyap_res || !a.lyap_res->error.empty() || a.lyap_res->exponents.empty()) return;
+    const auto& r = *a.lyap_res;
+    ImGui::Separator();
+    const double l1 = r.exponents[0], se = r.std_error[0];
+    if (l1 > 3.0 * se && l1 > 1e-3)
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1), "lambda_1 = %.4f +- %.1e > 0: chaotic (finite-time estimate)", l1, se);
+    else if (l1 < -3.0 * se && l1 < -1e-3)
+        ImGui::TextColored(ImVec4(0.45f, 0.8f, 0.45f, 1), "lambda_1 = %.4f +- %.1e < 0: converges to a stable equilibrium or cycle", l1, se);
+    else
+        ImGui::Text("lambda_1 = %.4f +- %.1e: inconclusive at this averaging time (zero within the error)", l1, se);
+    if (ImGui::BeginTable("lyap", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("exponent");
+        ImGui::TableSetupColumn("value");
+        ImGui::TableSetupColumn("std. error (batch means)");
+        ImGui::TableHeadersRow();
+        char buf[64];
+        for (std::size_t j = 0; j < r.exponents.size(); ++j) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::Text("lambda_%zu", j + 1);
+            ImGui::TableNextColumn(); std::snprintf(buf, sizeof buf, "% .6f", r.exponents[j]); ImGui::TextUnformatted(buf);
+            ImGui::TableNextColumn(); std::snprintf(buf, sizeof buf, "%.1e", r.std_error[j]); ImGui::TextUnformatted(buf);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Text("sum = %.8f", r.sum);
+    if (std::isfinite(r.kaplan_yorke)) { ImGui::SameLine(); ImGui::Text("   Kaplan-Yorke dimension = %.4f", r.kaplan_yorke); }
+    ImGui::Text("steps %zu, f evals %zu, J*w sweeps %zu, renormalizations %zu, max |QtQ - I| %.1e", r.stats.accepted,
+                r.stats.f_evals, r.jvp_sweeps, r.renormalizations, r.orthogonality_error);
+    if (r.t.size() >= 2 && ImPlot::BeginPlot("Running estimates", ImVec2(-1, -1))) {
+        ImPlot::SetupAxes("averaging time", "lambda_j", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Log10);
+        const std::size_t k = r.exponents.size();
+        std::vector<double> y(r.t.size());
+        for (std::size_t j = 0; j < k; ++j) {
+            for (std::size_t i = 0; i < r.t.size(); ++i) y[i] = r.history[i][j];
+            const std::string name = "lambda_" + std::to_string(j + 1);
+            ImPlot::PlotLine(name.c_str(), r.t.data(), y.data(), static_cast<int>(r.t.size()));
+        }
+        ImPlot::EndPlot();
+    }
+}
+
+void section_settings(App& a, bool for_sweep) {
+    const char* kinds[] = {"hyperplane  x_i = c", "maxima of x_i", "minima of x_i", "stroboscopic  t = t0 + m T"};
+    ImGui::SetNextItemWidth(220);
+    ImGui::Combo(for_sweep ? "sampler##bif" : "section", &a.sec_kind, kinds, 4);
+    const auto& names = a.model->state_names();
+    if (a.sec_kind <= 2) {
+        ImGui::SameLine();
+        state_combo(for_sweep ? "variable##bif" : "variable", a.sec_var, names);
+    }
+    if (a.sec_kind == 0) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(90); ImGui::InputDouble(for_sweep ? "c##bif" : "c", &a.sec_value, 0, 0, "%.6g");
+        ImGui::SameLine();
+        const char* dirs[] = {"upward", "downward", "both"};
+        ImGui::SetNextItemWidth(110);
+        ImGui::Combo(for_sweep ? "crossing##bif" : "crossing", &a.sec_dir, dirs, 3);
+    } else if (a.sec_kind == 3) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(140);
+        ImGui::InputText(for_sweep ? "period T##bif" : "period T", &a.sec_period);
+        help_marker("An expression of the model's parameters, for example 2*pi/w.");
+    }
+}
+
+void draw_section(App& a) {
+    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
+    ImGui::TextWrapped("Records where the trajectory crosses a section, using the solver and settings on the left and "
+                       "starting from the initial values. Crossings are located with Henon's method (one extra 5th-order "
+                       "step that lands on the section).");
+    section_settings(a, false);
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("transient##sec", &a.sec_opt.t_transient, 0, 0, "%.6g"); ImGui::SameLine();
+    int pts = static_cast<int>(a.sec_opt.max_points);
+    ImGui::SetNextItemWidth(110);
+    if (ImGui::InputInt("points", &pts, 0)) a.sec_opt.max_points = static_cast<std::size_t>(std::max(1, pts));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("t max", &a.sec_opt.t_max, 0, 0, "%.6g");
+    ImGui::BeginDisabled(a.chaos_running());
+    if (ImGui::Button("Compute section", ImVec2(180, 0))) a.start_section();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!a.sec_res || !a.sec_res->error.empty() || a.sec_res->x.empty());
+    if (ImGui::Button("Export section CSV")) a.export_section_csv("section.csv");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    chaos_status(a, ChaosKind::Section);
+
+    if (!a.sec_res || !a.sec_res->error.empty() || a.sec_res->x.empty() || a.chaos_states.empty()) return;
+    const auto& r = *a.sec_res;
+    ImGui::Separator();
+    state_combo("horizontal##sec", a.sec_px, a.chaos_states);
+    ImGui::SameLine();
+    state_combo("vertical##sec", a.sec_py, a.chaos_states);
+    ImGui::SameLine();
+    ImGui::Text("%zu points", r.x.size());
+    if (r.period > 0) { ImGui::SameLine(); ImGui::Text("(T = %.10g)", r.period); }
+    std::vector<double> px, py;
+    const std::size_t k = std::max<std::size_t>(1, (r.x.size() + kMaxPlotPoints - 1) / kMaxPlotPoints);
+    for (std::size_t i = 0; i < r.x.size(); i += k) {
+        px.push_back(r.x[i][static_cast<std::size_t>(a.sec_px)]);
+        py.push_back(r.x[i][static_cast<std::size_t>(a.sec_py)]);
+    }
+    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.04f, 0.04f));   // keep edge points inside the frame
+    if (ImPlot::BeginPlot("##section", ImVec2(-1, -1))) {
+        ImPlot::SetupAxes(a.chaos_states[static_cast<std::size_t>(a.sec_px)].c_str(),
+                          a.chaos_states[static_cast<std::size_t>(a.sec_py)].c_str(), ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        const float ms = px.size() > 2000 ? 1.5f : 3.5f;
+        ImPlot::PlotScatter("section points", px.data(), py.data(), static_cast<int>(px.size()),
+                            {ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, ms});
+        ImPlot::EndPlot();
+    }
+    ImPlot::PopStyleVar();
+}
+
+void draw_bifurcation(App& a) {
+    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
+    const auto& pn = a.model->param_names();
+    if (pn.empty()) { ImGui::TextUnformatted("The model has no parameters to sweep (declare one with param)."); return; }
+    ImGui::TextWrapped("For each parameter value the model is recompiled, integrated past the transient with the solver "
+                       "on the left, and sampled with the section below. Values run in parallel (OpenMP) unless "
+                       "'follow' is on. Click the diagram to open that parameter value in the editor.");
+    a.bif_param = std::clamp(a.bif_param, 0, static_cast<int>(pn.size()) - 1);
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::BeginCombo("parameter", pn[static_cast<std::size_t>(a.bif_param)].c_str())) {
+        for (std::size_t i = 0; i < pn.size(); ++i)
+            if (ImGui::Selectable(pn[i].c_str(), a.bif_param == static_cast<int>(i))) a.bif_param = static_cast<int>(i);
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine(); ImGui::SetNextItemWidth(90); ImGui::InputDouble("min", &a.bif_lo, 0, 0, "%.6g");
+    ImGui::SameLine(); ImGui::SetNextItemWidth(90); ImGui::InputDouble("max", &a.bif_hi, 0, 0, "%.6g");
+    ImGui::SameLine(); ImGui::SetNextItemWidth(80); ImGui::InputInt("values", &a.bif_n, 0);
+    section_settings(a, true);
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("transient##bif", &a.bif_transient, 0, 0, "%.6g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(80); ImGui::InputInt("samples per value", &a.bif_points, 0); ImGui::SameLine();
+    ImGui::SetNextItemWidth(110); ImGui::InputDouble("t max##bif", &a.sec_opt.t_max, 0, 0, "%.6g");
+    ImGui::Checkbox("also lambda_1", &a.bif_lyap1);
+    help_marker("Largest Lyapunov exponent per value, continuing from where the sampling stopped (transient and "
+                "averaging time from the Lyapunov tab; averaging capped at 2000).");
+    ImGui::SameLine(); ImGui::Checkbox("follow", &a.bif_follow);
+    help_marker("Start each value from the final state of the previous one (tracks one attractor; runs serially).");
+    ImGui::SameLine(); ImGui::SetNextItemWidth(80); ImGui::InputInt("threads (0 = all)", &a.bif_threads, 0);
+    a.bif_n = std::max(1, a.bif_n);
+    a.bif_points = std::max(1, a.bif_points);
+    a.bif_threads = std::max(0, a.bif_threads);
+    ImGui::BeginDisabled(a.chaos_running());
+    if (ImGui::Button("Run sweep", ImVec2(180, 0))) a.start_sweep();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!a.bif_res || !a.bif_res->error.empty());
+    if (ImGui::Button("Export sweep CSV")) a.export_sweep_csv("bifurcation.csv");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    chaos_status(a, ChaosKind::Sweep);
+
+    if (!a.bif_res || !a.bif_res->error.empty() || a.chaos_states.empty()) return;
+    ImGui::Separator();
+    state_combo("plotted variable", a.bif_var, a.chaos_states);
+    a.rebuild_bifurcation_view();
+    const bool with_l = !a.bif_l1.empty();
+    const float h = ImGui::GetContentRegionAvail().y;
+    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.01f, 0.04f));
+    if (ImPlot::BeginPlot("##bifurcation", ImVec2(-1, with_l ? h * 0.64f : -1))) {
+        ImPlot::SetupAxes(a.bif_param_name.c_str(), a.chaos_states[static_cast<std::size_t>(a.bif_var)].c_str(),
+                          ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::PlotScatter("samples", a.bif_px.data(), a.bif_py.data(), static_cast<int>(a.bif_px.size()),
+                            {ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 1.2f});
+        if (ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const double px = ImPlot::GetPlotMousePos().x;
+            // nearest swept value
+            double best = px, bd = std::numeric_limits<double>::infinity();
+            for (const auto& p : a.bif_res->result.points)
+                if (std::abs(p.p - px) < bd) { bd = std::abs(p.p - px); best = p.p; }
+            a.open_sweep_value(best);
+        }
+        ImPlot::EndPlot();
+    }
+    ImPlot::PopStyleVar();
+    if (with_l && ImPlot::BeginPlot("##lambda1", ImVec2(-1, -1))) {
+        ImPlot::SetupAxes(a.bif_param_name.c_str(), "lambda_1", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::PlotLine("lambda_1", a.bif_lp.data(), a.bif_l1.data(), static_cast<int>(a.bif_lp.size()));
+        const double zx[2] = {a.bif_lp.front(), a.bif_lp.back()}, zy[2] = {0.0, 0.0};
+        ImPlot::PlotLine("zero", zx, zy, 2);
+        ImPlot::EndPlot();
+    }
+}
+
 ImGuiTabItemFlags tab_flags_for(int selected, int i) { return selected == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; }
 
 } // namespace
 
 void draw(App& a) {
     a.pull_data();
+    a.pull_chaos();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -458,6 +978,18 @@ void draw(App& a) {
         }
         if (ImGui::BeginTabItem("Stability", nullptr, tab_flags_for(sel, 3))) {
             draw_stability(a);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Lyapunov", nullptr, tab_flags_for(sel, 4))) {
+            draw_lyapunov(a);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Poincar\xC3\xA9", nullptr, tab_flags_for(sel, 5))) {
+            draw_section(a);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Bifurcation", nullptr, tab_flags_for(sel, 6))) {
+            draw_bifurcation(a);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
