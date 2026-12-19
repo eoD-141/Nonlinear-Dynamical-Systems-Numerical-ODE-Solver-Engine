@@ -186,4 +186,25 @@ struct DoublePendulumLagrangian {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Chaos benchmark (v0.4)
+// ---------------------------------------------------------------------------
+
+/// Forced Duffing oscillator x'' + delta x' + alpha x + beta x^3 = gamma cos(omega t)
+/// as x0 = x, x1 = x'. Defaults are the v0.4 benchmark set (delta 0.1, alpha -1, beta 1,
+/// omega 1.4), used on the Brown University APMA 0340 Duffing notes with gamma in [0.30, 0.35].
+struct Duffing {
+    double delta = 0.1, alpha = -1.0, beta = 1.0, gamma = 0.35, omega = 1.4;
+    template <class T>
+    void operator()(double t, const Vec<T, 2>& s, Vec<T, 2>& ds) const {
+        using std::cos;
+        ds[0] = s[1];
+        ds[1] = -delta * s[1] - alpha * s[0] - beta * s[0] * s[0] * s[0] + gamma * cos(omega * t);
+    }
+    /// Forcing period 2 pi / omega.
+    double period() const { return 2.0 * 3.14159265358979323846 / omega; }
+    /// Trace of the Jacobian (constant): -delta, so lambda_1 + lambda_2 = -delta.
+    double divergence() const { return -delta; }
+};
+
 } // namespace nds::systems

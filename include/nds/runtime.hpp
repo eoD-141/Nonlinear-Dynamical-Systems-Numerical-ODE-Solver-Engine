@@ -109,38 +109,48 @@ struct RunResult {
 namespace detail {
 struct RunCancelled {};
 
+/// Integrate a runtime model of dimension N on [t0, t1] with the solver in `c`, calling
+/// obs(t, x) at t0 and after every accepted step. `h0` is the initial step of the adaptive
+/// solvers (0 = automatic). Throws std::invalid_argument for Verlet/FR4 on an odd dimension.
+template <std::size_t N, class Obs>
+SolverStats integrate_n(const expr::Model& m, const RunConfig& c, double t0, double t1, State<N>& x, Obs&& o,
+                        double h0 = 0.0) {
+    const RuntimeSystem<N> f{&m};
+    SolverOptions opt;
+    opt.rtol = c.rtol;
+    opt.atol = c.atol;
+    opt.max_steps = c.max_steps;
+    opt.h0 = h0;
+    switch (c.solver) {
+        case SolverKind::RK4: return RK4(c.h).integrate(f, t0, t1, x, o);
+        case SolverKind::DP45: return DormandPrince45(opt).integrate(f, t0, t1, x, o);
+        case SolverKind::CrankNicolson: return CrankNicolsonNewton(opt).integrate(f, t0, t1, x, o);
+        case SolverKind::BackwardEuler: return BackwardEulerNewton(opt).integrate(f, t0, t1, x, o);
+        case SolverKind::Midpoint: return ImplicitMidpoint(c.h).integrate(f, t0, t1, x, o);
+        case SolverKind::Gauss4: return GaussLegendre4(c.h).integrate(f, t0, t1, x, o);
+        case SolverKind::Verlet:
+        case SolverKind::ForestRuth4:
+            if constexpr (N % 2 == 0) {
+                const RuntimeSeparable<N / 2> sep{&m};
+                if (c.solver == SolverKind::Verlet) return VelocityVerlet(c.h).integrate(sep, t0, t1, x, o);
+                return ForestRuth4(c.h).integrate(sep, t0, t1, x, o);
+            } else {
+                throw std::invalid_argument("Verlet / Forest-Ruth need an even number of states");
+            }
+    }
+    throw std::invalid_argument("unknown solver");
+}
+
 template <std::size_t N>
 RunResult run_n(const expr::Model& m, const RunConfig& c, const std::vector<double>& x0, const RunObserver& obs) {
     RunResult r;
     State<N> x{};
     for (std::size_t i = 0; i < N; ++i) x[i] = x0[i];
-    const RuntimeSystem<N> f{&m};
     auto o = [&](double t, const State<N>& s) {
         if (obs && !obs(t, s.data(), N)) throw RunCancelled{};
     };
-    SolverOptions opt;
-    opt.rtol = c.rtol;
-    opt.atol = c.atol;
-    opt.max_steps = c.max_steps;
     try {
-        switch (c.solver) {
-            case SolverKind::RK4: r.stats = RK4(c.h).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::DP45: r.stats = DormandPrince45(opt).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::CrankNicolson: r.stats = CrankNicolsonNewton(opt).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::BackwardEuler: r.stats = BackwardEulerNewton(opt).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::Midpoint: r.stats = ImplicitMidpoint(c.h).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::Gauss4: r.stats = GaussLegendre4(c.h).integrate(f, c.t0, c.t1, x, o); break;
-            case SolverKind::Verlet:
-            case SolverKind::ForestRuth4:
-                if constexpr (N % 2 == 0) {
-                    const RuntimeSeparable<N / 2> sep{&m};
-                    if (c.solver == SolverKind::Verlet) r.stats = VelocityVerlet(c.h).integrate(sep, c.t0, c.t1, x, o);
-                    else r.stats = ForestRuth4(c.h).integrate(sep, c.t0, c.t1, x, o);
-                } else {
-                    r.error = "Verlet / Forest-Ruth need an even number of states";
-                }
-                break;
-        }
+        r.stats = integrate_n<N>(m, c, c.t0, c.t1, x, o);
     } catch (const RunCancelled&) {
         r.cancelled = true;
     } catch (const std::exception& e) {
