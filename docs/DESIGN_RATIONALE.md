@@ -511,7 +511,7 @@ The tape folds parameters into constants at compile time (ADR-11), so changing o
 Added as a Poincaré demo (C10): $H = \tfrac12(p_x^2+p_y^2) + \tfrac12(x^2+y^2) + x^2y - \tfrac13 y^3$ (Hénon & Heiles 1964), written in partitioned form so Forest–Ruth 4 is available. The initial $p_x$ is computed from $E = 1/8$ in the `init` line. Measured λ₁ over $T = 10^4$: $y_0 = 0.1$ (the default) gives 0.0014 and still decaying (regular); $y_0 = -0.1$ gives 0.0569 and $y_0 = -0.25$ gives 0.063 (chaotic). The Studio screenshot uses $y_0 = -0.1$.
 
 ### 7.1 Edge cases (v0.4)
-- **Section never crossed.** The run stops at `t_max` (default $10^6$ time units after the transient) and returns the points found so far, possibly none.
+- **Section never crossed.** The run stops at `t_max` (default $10^6$ time units from the start, transient included) and returns the points found so far, possibly none.
 - **Grazing crossings.** If $dg/dt = 0$, Hénon's right-hand side is not finite. The iteration then stops and returns the best point so far, and its $|g|$ goes into `max_residual`, which `nds_run` prints, so a poorly located point is visible.
 - **Stopped early** (point limit, cancel). The statistics count only the accepted steps up to that point.
 - **Strobe period from an expression.** `2*pi/w` is evaluated by compiling a one-line helper model with the same parameters, so any expression the language accepts works.

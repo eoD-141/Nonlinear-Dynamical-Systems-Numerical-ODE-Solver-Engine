@@ -1,6 +1,6 @@
 # Nonlinear Dynamical Systems & Numerical ODE Solver Engine
 
-A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. A small Python script plots the CSV output.
+A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. Small Python scripts plot the CSV output.
 
 **Version 0.4.0** adds chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
@@ -151,7 +151,7 @@ SweepResult r = sweep(linspace(0.30, 0.35, 200), {1.0, 0.0},
 
 ---
 
-## NDS Studio (v0.3)
+## NDS Studio (v0.3, chaos tabs v0.4)
 
 ![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
 
@@ -163,7 +163,7 @@ Type a model in the left-hand editor, or pick one of the 9 examples (Lorenz, sti
 
 ![NDS Studio: stability tab](docs/images/studio-lorenz-stability.png)
 
-Models can be saved and loaded as `.ode` text files, and trajectories exported as CSV. Both screenshots were taken by the app itself (`--screenshot`) in a headless X server.
+Models can be saved and loaded as `.ode` text files, and trajectories exported as CSV. The screenshots in this README were taken by the app itself (`--screenshot`) in a headless X server.
 
 ```powershell
 cmake --preset msvc-studio
@@ -220,6 +220,8 @@ nds_run --preset henon_heiles --param y0=-0.1 --section x=0:up --points 5000 --o
 nds_run --preset duffing_pd --strobe "2*pi/w" --transient 4488 --points 64 \
         --sweep gam=0.30:0.35:200 --lyap1 --threads 4 --out sweep.csv
 ```
+Other run flags: `--init NAME=VALUE` overrides an initial value, and `--stride K` writes only every K-th row to the CSV.
+
 Other chaos flags: `--lyapunov max`, `--tau` (time between re-orthonormalizations), `--minima VAR`, `--t-max`, and `--follow`, which starts each sweep value from the previous value's final state instead of restarting (not deterministic across thread counts, so it runs serially).
 
 `nds_run --preset lorenz --lyapunov full --transient 100 --average 10000` prints λ = 0.905778 ± 1.4e-3, −0.000151 ± 2.0e-4, −14.572294 ± 1.4e-3, a sum of −13.6666666216 (the trace is −(σ + 1 + β) = −13.6667) and D_KY = 2.06215, in 4.45 s with GCC 13.3. Sprott's published values are 0.90563, 0, −14.57219 and D_KY = 2.06215.
@@ -480,21 +482,21 @@ What the runs show:
 
 ## Benchmark: `duffing_chaos` (v0.4)
 
-The forced Duffing oscillator x'' + δx' + αx + βx³ = γ cos ωt with δ = 0.1, α = −1, β = 1, ω = 1.4 (the parameter set of the Brown APMA 0340 Duffing notes) goes through period doubling into chaos as γ rises from 0.30 to 0.35. `./duffing_chaos out` (or `--quick`) does four things.
+The forced Duffing oscillator x'' + δx' + αx + βx³ = γ cos ωt with δ = 0.1, α = −1, β = 1, ω = 1.4 (the parameter set of the Brown APMA 0340 Duffing notes) goes through period doubling into chaos as γ rises from 0.30 to 0.35. `./duffing_chaos out` (add `--quick` for a shorter run) does five things.
 
 **1. Bifurcation diagram with λ₁.** 1000 values of γ in [0.30, 0.35]. Each value discards 1000 forcing periods T = 2π/ω, then records 200 stroboscopic points and, from the same state, the full spectrum over 2000 periods (DP45, rtol 1e-10, atol 1e-12). A value is called periodic when its 200 points, rounded to 1e-6, take at most 50 distinct values.
 
 | | GCC 13.3, 4 threads (cloud) | MSVC 19.44, 20 threads (i7-12700H) |
 |---|---|---|
 | sweep wall time | 25.3 s | 14.5 s |
-| periodic / aperiodic values | 789 / 211 | |
-| values with λ₁ > 0 | 196 | |
-| max \|λ₁ + λ₂ + δ\| | 1.22e-11 | |
+| periodic / aperiodic values | 789 / 211 | 792 / 208 |
+| values with λ₁ > 0 | 196 | 196 |
+| max \|λ₁ + λ₂ + δ\| | 1.22e-11 | 1.22e-11 |
 | sign disagreements (periodic with λ₁ > 3 se, or aperiodic with λ₁ < −3 se) | 11 | 9 |
 
-All disagreements on both compilers are aperiodic-looking values with λ₁ < 0: none has a positive exponent on a periodic orbit. On GCC, 9 of the 11 have |λ₁| < 0.007, which points to slow convergence near a bifurcation. The other two, γ = 0.33413 (103 distinct points, λ₁ = −0.0465) and γ = 0.33874 (200 distinct points, λ₁ = −0.0437), look like long transients onto a periodic window; I have not checked that with longer runs. At γ = 0.338 the sweep finds a period-4 orbit (4 points, λ₁ = −0.04999), and at γ = 0.35 a chaotic one (200 distinct points, λ₁ = 0.12393). The blank cells were not printed by the MSVC run I recorded.
+All disagreements on both compilers are aperiodic-looking values with λ₁ < 0: none has a positive exponent on a periodic orbit. On GCC, 9 of the 11 have |λ₁| < 0.007, which points to slow convergence near a bifurcation. The other two, γ = 0.33413 (103 distinct points, λ₁ = −0.0465) and γ = 0.33874 (200 distinct points, λ₁ = −0.0437), look like long transients onto a periodic window; I have not checked that with longer runs. On MSVC, 8 of the 9 have |λ₁| < 0.006, and the other is γ = 0.33629 (83 distinct points, λ₁ = −0.0265). At γ = 0.338 the sweep finds a period-4 orbit (4 points, λ₁ = −0.04999), and at γ = 0.35 a chaotic one (200 distinct points, λ₁ = 0.12393 on GCC and 0.12462 on MSVC).
 
-**2–3. Sections.** 10 000 strobe points each at γ = 0.338 (4 distinct points, 276 ms) and γ = 0.35 (10 000 distinct points, 280 ms) on GCC.
+**2–3. Sections.** 10 000 strobe points each at γ = 0.338 (4 distinct points, 276 ms) and γ = 0.35 (10 000 distinct points, 280 ms) on GCC. MSVC finds the same numbers of distinct points, in 413 ms and 339 ms.
 
 **4. Crossing accuracy.** Upward crossings of x = 1 at the periodic γ = 0.30, starting on the attractor after 500 periods, compared over 20 crossings with an rtol 1e-13 reference. Hénon's step against plain linear interpolation between the two steps:
 
@@ -504,13 +506,13 @@ All disagreements on both compilers are aperiodic-looking values with λ₁ < 0:
 | 1e-8 | 3.23e-9 | 8.68e-4 | 6.59e-9 | 1.07e-4 |
 | 1e-10 | 2.25e-11 | 1.23e-4 | 1.11e-10 | 1.50e-05 |
 
-The Hénon error follows the integrator's tolerance; the linear one is limited by the step length. MSVC printed the same figures.
+The Hénon error follows the integrator's tolerance; the linear one is limited by the step length. The table is from GCC. MSVC gives the same linear errors, and Hénon errors that differ by at most about 10 % (at rtol 1e-10: 2.21e-11 and 1.00e-10).
 
 **5. OpenMP scaling**, 200 γ values (transient 1000 periods, λ₁ over 500 periods). Every run was compared with the serial output and was identical.
 
 | threads | GCC 13.3 (4-core cloud VM) | MSVC 19.44 (i7-12700H, 20 logical) |
 |---|---|---|
-| 1 | 8.76 s, 1.00× | 1.00× |
+| 1 | 8.76 s, 1.00× | 11.54 s, 1.00× |
 | 2 | 1.99× | 1.88× |
 | 4 | 3.98× | 3.05× |
 | 8 | – | 5.68× |
