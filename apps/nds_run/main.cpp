@@ -195,7 +195,7 @@ int run_chaos(const nds::expr::Model& model, const std::string& src, const std::
         const auto eq = a.sweep_spec.find('=');
         const auto c1 = a.sweep_spec.find(':', eq == std::string::npos ? 0 : eq);
         const auto c2 = c1 == std::string::npos ? std::string::npos : a.sweep_spec.find(':', c1 + 1);
-        double lo, hi, n;
+        double lo = 0.0, hi = 0.0, n = 0.0;
         if (eq == std::string::npos || c1 == std::string::npos || c2 == std::string::npos ||
             !parse_double(a.sweep_spec.substr(eq + 1, c1 - eq - 1), lo) ||
             !parse_double(a.sweep_spec.substr(c1 + 1, c2 - c1 - 1), hi) || !parse_double(a.sweep_spec.substr(c2 + 1), n) ||
