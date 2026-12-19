@@ -41,6 +41,7 @@ You need CMake ≥ 3.20 and a C++20 compiler. Tests download Catch2 v3.7.1 throu
    cmake --build --preset msvc-release
    ctest --preset msvc-release
    .\build\msvc\Release\lorenz_and_vanderpol.exe out
+   .\build\msvc\Release\duffing_chaos.exe out_v040 --quick   # v0.4 benchmark, reduced sizes; drop --quick for the full run
    ```
 
 ### Linux / macOS (GCC or Clang)
@@ -56,8 +57,8 @@ python3 python/plot_v010.py out      # needs numpy + matplotlib
 | Option | Default | Effect |
 |---|---|---|
 | `NDS_BUILD_TESTS` | ON | Catch2 unit tests (`nds_tests`) |
-| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift` and `stability_demo` |
-| `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. The only parallel loop so far is the multi-start equilibrium search in `stability.hpp` (`analyze_all`). |
+| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift`, `stability_demo` and `duffing_chaos` |
+| `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. Two loops are parallel: the multi-start equilibrium search in `stability.hpp` (`analyze_all`) and the parameter sweeps in `chaos/bifurcation.hpp`. Without OpenMP both run serially with the same results. |
 | `NDS_NATIVE` | OFF | GCC/Clang only: `-march=native` |
 | `NDS_BUILD_APPS` | ON | `nds_run` command-line runner (no extra dependencies) |
 | `NDS_BUILD_STUDIO` | OFF | NDS Studio GUI. Fetches Dear ImGui v1.93.1, ImPlot v1.1 and GLFW 3.4. Presets `msvc-studio` / `gcc-studio` turn it on. On Linux, GLFW needs the X11 development packages (on Ubuntu: `libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev libxkbcommon-dev`). |
@@ -119,13 +120,42 @@ auto a = nds::analyze<3>(nds::systems::Lorenz{}, nds::State<3>{8.0, 8.0, 27.0});
 auto lambdas = nds::eigenvalues<3>(nds::jacobian<3>(nds::systems::Lorenz{}, 0.0, a.point.x)).values;
 ```
 
+### Chaos tools (v0.4)
+
+```cpp
+using namespace nds::chaos;
+// Full Lyapunov spectrum (defaults: transient 100, averaging 1e4, tau = 1, DP45 at rtol 1e-10)
+LyapunovResult<3> L = lyapunov_spectrum<3>(nds::systems::Lorenz{}, 0.0, nds::State<3>{1.0, 1.0, 1.0});
+// L.exponents = (0.905778, -0.000151, -14.572294), L.std_error, L.sum, L.kaplan_yorke = 2.06215, L.history
+
+// Successive maxima of z (the Lorenz map) and a stroboscopic section of the forced Duffing oscillator
+SectionOptions so;  so.t_transient = 100.0;  so.max_points = 2000;
+auto zmax = poincare_section<3>(nds::systems::Lorenz{}, 0.0, nds::State<3>{1.0, 1.0, 1.0}, Section<3>::maxima(2), so);
+nds::systems::Duffing d;  d.gamma = 0.338;
+so.t_transient = 3000.0 * d.period();
+auto strobe = poincare_section<2>(d, 0.0, nds::State<2>{1.0, 0.0}, Section<2>::strobe(d.period()), so);
+
+// Bifurcation sweep: one independent job per value, bit-identical for any thread count
+SweepOptions opt;  opt.threads = 4;
+SweepResult r = sweep(linspace(0.30, 0.35, 200), {1.0, 0.0},
+    [](double gam, const std::vector<double>& x0) {
+        nds::systems::Duffing f;  f.gamma = gam;
+        SectionOptions s;  s.t_transient = 1000.0 * f.period();  s.max_points = 64;
+        SweepPoint p;
+        for (const auto& q : poincare_section<2>(f, 0.0, nds::State<2>{x0[0], x0[1]}, Section<2>::strobe(f.period()), s).points)
+            p.samples.push_back({q.x[0], q.x[1]});
+        return p;
+    }, opt);
+```
+`max_lyapunov<N>` computes λ₁ only, with one dual sweep per evaluation instead of N. `Section<N>::plane(var, value, direction)` and `Section<N>::minima(var)` give the other section types. For typed-in models, `runtime_chaos.hpp` has `nds::lyapunov` and `nds::poincare`, which take a compiled model, and `nds::bifurcation`, which takes the model source and recompiles it for each parameter value. This snippet compiles with GCC 13.3 (`-Wall -Wextra -Wshadow`, no warnings), and the values in the comment are the ones it printed.
+
 ---
 
 ## NDS Studio (v0.3)
 
 ![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
 
-Type a model in the left-hand editor, or pick one of the 7 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The right-hand tabs show:
+Type a model in the left-hand editor, or pick one of the 9 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler, and since v0.4 the Duffing period-doubling set and Hénon–Heiles). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The first four right-hand tabs show (the three chaos tabs are described below):
 - **Time series** of every state;
 - **Phase portrait** of any two states;
 - **Step size** h(t) on a log scale, which shows how the adaptive solvers react to stiffness;
