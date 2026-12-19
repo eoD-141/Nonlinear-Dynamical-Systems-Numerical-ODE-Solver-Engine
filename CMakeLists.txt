@@ -80,7 +80,8 @@ if(NDS_BUILD_TESTS)
     tests/test_bifurcation.cpp
     tests/test_controlled_systems.cpp
     tests/test_box_qp.cpp
-    tests/test_ilqr.cpp)
+    tests/test_ilqr.cpp
+    tests/test_runtime_opt.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)

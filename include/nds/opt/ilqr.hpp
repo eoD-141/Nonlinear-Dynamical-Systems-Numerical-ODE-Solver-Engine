@@ -66,6 +66,20 @@ enum class LimitMethod {
              ///< (the "naive clamping" of Tassa et al. 2014, Sec. III-A; for comparison)
 };
 
+/// One line of the iteration history.
+struct IlqrIteration {
+    std::size_t iter = 0;
+    double cost = 0.0;            ///< J after this iteration
+    double expected = 0.0;        ///< expected reduction -DeltaJ(alpha) of the accepted step
+    double actual = 0.0;          ///< actual reduction J_old - J_new
+    double z = 0.0;               ///< actual / expected
+    double alpha = 0.0;           ///< accepted step (0 = rejected)
+    double mu = 0.0;              ///< regularisation used in the backward pass
+    double k_max = 0.0;           ///< max_k ||k_k||_inf
+    std::size_t backward_restarts = 0;
+    double ms = 0.0;              ///< wall time of the iteration
+};
+
 /// Solver settings. mu_min and delta0 are from Tassa et al. 2012, Sec. III-F; the rest are
 /// this library's choices (the papers give no values).
 struct IlqrOptions {
@@ -82,21 +96,9 @@ struct IlqrOptions {
     ZohMethod discretization = ZohMethod::RK4;   ///< RK4 (default) or explicit Euler (comparison only)
     BoxQPOptions qp{};
     const std::atomic<bool>* cancel = nullptr;   ///< checked once per iteration
+    std::function<void(const IlqrIteration&)> on_iteration;   ///< called after every iteration (v0.5 Studio)
 };
 
-/// One line of the iteration history.
-struct IlqrIteration {
-    std::size_t iter = 0;
-    double cost = 0.0;            ///< J after this iteration
-    double expected = 0.0;        ///< expected reduction -DeltaJ(alpha) of the accepted step
-    double actual = 0.0;          ///< actual reduction J_old - J_new
-    double z = 0.0;               ///< actual / expected
-    double alpha = 0.0;           ///< accepted step (0 = rejected)
-    double mu = 0.0;              ///< regularisation used in the backward pass
-    double k_max = 0.0;           ///< max_k ||k_k||_inf
-    std::size_t backward_restarts = 0;
-    double ms = 0.0;              ///< wall time of the iteration
-};
 
 template <std::size_t N, std::size_t M>
 struct IlqrResult {
@@ -344,6 +346,7 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             log.cost = J;
             log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
             res.history.push_back(log);
+            if (opt.on_iteration) opt.on_iteration(log);
             break;
         }
 
@@ -357,6 +360,7 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             log.cost = J;
             log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
             res.history.push_back(log);
+            if (opt.on_iteration) opt.on_iteration(log);
             break;
         }
 
@@ -409,12 +413,14 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             log.cost = J;
             log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
             res.history.push_back(log);
+            if (opt.on_iteration) opt.on_iteration(log);
             if (rel < opt.tol_rel) { res.stop_reason = "rel tol"; res.success = true; break; }
         } else {
             increase_mu();
             log.cost = J;
             log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
             res.history.push_back(log);
+            if (opt.on_iteration) opt.on_iteration(log);
             if (mu > opt.mu_max) { res.stop_reason = "mu > mu_max (line search)"; break; }
         }
         if (iter + 1 == opt.max_iter) res.stop_reason = "max iter";

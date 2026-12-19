@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "nds/nds.hpp"
+#include "nds/runtime_opt.hpp"
 
 namespace studio {
 
@@ -30,8 +31,8 @@ struct SharedRun {
     double wall_ms = 0.0;
 };
 
-/// A chaos-tool job (Lyapunov, section or sweep) running on its own worker thread.
-enum class ChaosKind { None, Lyapunov, Section, Sweep };
+/// A chaos-tool job (Lyapunov, section or sweep) or an iLQR optimisation (v0.5), on its own worker thread.
+enum class ChaosKind { None, Lyapunov, Section, Sweep, Optimise };
 
 struct SharedChaos {
     ChaosKind kind = ChaosKind::None;
@@ -43,6 +44,10 @@ struct SharedChaos {
     std::optional<nds::RuntimeLyapunov> lyap;    ///< valid once done
     std::optional<nds::RuntimeSectionResult> section;
     std::optional<nds::RuntimeSweepResult> sweep;
+    std::optional<nds::RuntimeOptResult> optimise;
+    std::mutex opt_mtx;
+    std::vector<double> opt_costs;               ///< J after each iteration, appended by the worker (v0.5)
+    std::size_t opt_max_iter = 0;
     double wall_ms = 0.0;
 };
 
@@ -112,7 +117,19 @@ struct App {
     std::vector<double> bif_px, bif_py, bif_lp, bif_l1;   ///< plotted (decimated) data
     int bif_view_var = -1;
 
-    int select_tab = -1;                         ///< set to 0..6 to switch the plot tab on the next frame
+    // ---- trajectory optimisation (v0.5)
+    double opt_T = 5.0, opt_dt = 0.01;           ///< reset from the model's horizon on every compile
+    int opt_max_iter = 1000;
+    bool opt_limits = true, opt_clamp = false, opt_random = false;
+    int opt_seed = 1;
+    std::optional<nds::RuntimeOptResult> opt_res;
+    std::vector<std::string> opt_states, opt_controls;   ///< names of the model the result belongs to
+    std::vector<double> opt_lo, opt_hi;                  ///< its control limits
+    int opt_px = 0, opt_py = 1;
+    float opt_cursor = 1.0f;                     ///< animation position, fraction of the horizon
+    bool opt_play = false;
+
+    int select_tab = -1;                         ///< set to 0..7 to switch the plot tab on the next frame
 
     // ---- files
     std::string model_path = "model.ode";
@@ -145,6 +162,10 @@ struct App {
     bool export_sweep_csv(const std::string& path);
     /// Load parameter value p of the last sweep into the editor's overrides and start a run.
     void open_sweep_value(double p);
+
+    // trajectory optimisation (v0.5)
+    bool start_optimise();
+    bool export_optimise_csv(const std::string& path);   ///< t, states, controls, gains
 };
 
 /// Draw one frame of the whole UI into the current ImGui context (call between NewFrame and Render).

@@ -5,9 +5,10 @@
 //   --preset NAME        start with this example model
 //   --run                start a run immediately
 //   --tab N              show plot tab N (0 time series, 1 phase, 2 step size, 3 stability,
-//                        4 Lyapunov, 5 Poincare, 6 bifurcation)
+//                        4 Lyapunov, 5 Poincare, 6 bifurcation, 7 optimise)
 //   --equilibrium        press "Find equilibrium" once at start
 //   --lyapunov | --section | --sweep   start that chaos tool with the preset's settings (v0.4)
+//   --optimise           run iLQR on the preset's control/cost/horizon (v0.5)
 //   --sweep-n N          number of parameter values for --sweep;  --lyap1  also lambda_1 per value
 //   --rtol R --atol A    solver tolerances
 //   --param NAME=VALUE   parameter override (repeatable)
@@ -48,7 +49,7 @@ static bool save_ppm(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     std::string preset, shot;
-    bool run_now = false, eq_now = false, lyap_now = false, sec_now = false, sweep_now = false, lyap1 = false;
+    bool run_now = false, eq_now = false, lyap_now = false, sec_now = false, sweep_now = false, lyap1 = false, opt_now = false;
     int sweep_n = 0;
     double rtol = 0.0, atol = 0.0;
     std::vector<std::pair<std::string, double>> params;
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
         else if (a == "--lyapunov") lyap_now = true;
         else if (a == "--section") sec_now = true;
         else if (a == "--sweep") sweep_now = true;
+        else if (a == "--optimise" || a == "--optimize") opt_now = true;
         else if (a == "--sweep-n") sweep_n = std::atoi(next().c_str());
         else if (a == "--lyap1") lyap1 = true;
         else if (a == "--rtol") rtol = std::atof(next().c_str());
@@ -127,6 +129,7 @@ int main(int argc, char** argv) {
         if (lyap_now) app.start_lyapunov();
         else if (sec_now) app.start_section();
         else if (sweep_now) app.start_sweep();
+        else if (opt_now) app.start_optimise();
         app.select_tab = tab;
         int frames_after_done = 0;
 

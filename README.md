@@ -16,13 +16,14 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
 | `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing; torque-driven pendulum, double pendulum and acrobot | v0.1.0 / v0.2.0 / v0.4.0 / v0.5.0 |
-| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 9 example models | v0.3.0 / v0.4.0 |
+| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 11 example models; `control`, `cost` and `horizon` statements (v0.5) | v0.3.0 / v0.4.0 / v0.5.0 |
 | `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
-| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot) | v0.3.0 |
+| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot); `--ilqr` and the Optimise tab (v0.5) | v0.3.0 / v0.5.0 |
 | `chaos/lyapunov.hpp`: Lyapunov spectrum (discrete QR, Gram–Schmidt twice), batch-means standard error, Kaplan–Yorke dimension | v0.4.0 |
 | `chaos/poincare.hpp`: Poincaré sections (plane, maxima, minima, stroboscopic) with Hénon's crossing step | v0.4.0 |
 | `chaos/bifurcation.hpp`: OpenMP parameter sweeps, deterministic for any thread count | v0.4.0 |
 | `runtime_chaos.hpp`: the three tools on typed-in models, with progress and cancel | v0.4.0 |
+| `runtime_opt.hpp`: iLQR on typed-in models with 1 to 12 states and 1 to 4 controls, with progress and cancel (include it explicitly; `nds.hpp` does not) | v0.5.0 |
 | `opt/ilqr.hpp`: iLQR with regularisation, line search, box-limited controls and feedback gains; closed-loop tracking | v0.5.0 |
 | `opt/box_qp.hpp`: box-constrained QP by projected Newton | v0.5.0 |
 | `opt/discretize.hpp`, `opt/cost.hpp`: RK4 zero-order-hold map with exact Jacobians; quadratic costs and general costs differentiated with nested dual numbers | v0.5.0 |
@@ -176,13 +177,23 @@ auto x_closed = track<2, 1>(heavier, r, nds::State<2>{0.0, 0.0}, limits, true);
 ```
 A controlled system is any functor `f(t, x, u, dx)` templated on the scalar type, like the uncontrolled systems. For costs other than quadratic, `make_general_cost<N, M>(l, phi, h)` takes two generic lambdas, `l(t, x, u)` and `phi(x)`, and differentiates them exactly to second order with `Dual<Dual<double>>`. `IlqrOptions` holds the tolerances, the regularisation schedule, `limit_method` (`BoxQP` or `Clamp`) and `discretization` (`RK4` or `Euler`). The numbers in the comment are the ones this code printed with GCC 13.3 (the `P2` case of the benchmark below).
 
+The same problem can be typed into the model language (see [the Optimise tab](#optimise-tab-v05)) and solved without recompiling:
+```cpp
+#include "nds/runtime_opt.hpp"
+#include "nds/expr/presets.hpp"
+const auto model = nds::expr::Model::compile(nds::expr::find_preset("pendulum_swingup")->source);
+nds::RuntimeOptConfig cfg;                        // horizon from the model; box-QP limits; u = 0 start
+auto r = nds::optimize(model, cfg);               // r.u, r.x (row-major), r.K, r.history, r.cost
+// 67 iterations, J = 8.702650091e-05: the same iterations as the compiled run, cost equal to 1e-10 (tested)
+```
+
 ---
 
-## NDS Studio (v0.3, chaos tabs v0.4)
+## NDS Studio (v0.3, chaos tabs v0.4, Optimise tab v0.5)
 
 ![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
 
-Type a model in the left-hand editor, or pick one of the 9 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler, and since v0.4 the Duffing period-doubling set and Hénon–Heiles). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The first four right-hand tabs show (the three chaos tabs are described below):
+Type a model in the left-hand editor, or pick one of the 11 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler, since v0.4 the Duffing period-doubling set and Hénon–Heiles, and since v0.5 two swing-up problems). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The first four right-hand tabs show (the three chaos tabs and the Optimise tab are described below):
 - **Time series** of every state;
 - **Phase portrait** of any two states;
 - **Step size** h(t) on a log scale, which shows how the adaptive solvers react to stiffness;
@@ -197,7 +208,7 @@ cmake --preset msvc-studio
 cmake --build --preset msvc-studio
 .\build\msvc-studio\Release\nds_studio.exe
 ```
-On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--param NAME=VALUE`, `--rtol`, `--atol`, `--run`, `--tab 0..6`, `--equilibrium`, `--lyapunov`, `--lyap1`, `--section`, `--sweep`, `--sweep-n N`, `--size WxH`, `--screenshot FILE.ppm`.
+On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--param NAME=VALUE`, `--rtol`, `--atol`, `--run`, `--tab 0..7`, `--equilibrium`, `--lyapunov`, `--lyap1`, `--section`, `--sweep`, `--sweep-n N`, `--optimise`, `--size WxH`, `--screenshot FILE.ppm`.
 
 ### Chaos tabs (v0.4)
 
@@ -214,6 +225,16 @@ Three more tabs work on whatever model is in the editor. Each job runs on the wo
 
 The two new examples are `duffing_pd`, the Duffing benchmark set (δ = 0.1, α = −1, β = 1, ω = 1.4, from the Brown APMA 0340 notes), and `henon_heiles` (E = 1/8; Hénon & Heiles 1964). In the screenshot, y0 = −0.1 gives a chaotic orbit (λ₁ ≈ 0.057 measured over T = 10⁴), while the default y0 = 0.1 gives a regular one (λ₁ ≈ 0.0014 over the same T, still decaying).
 
+### Optimise tab (v0.5)
+
+![NDS Studio: Optimise tab, torque-limited pendulum swing-up](docs/images/studio-pendulum-optimise.png)
+
+A model that declares controls and a cost can be optimised with iLQR (the same `opt/ilqr.hpp` code as above). Pick `pendulum_swingup` or `double_pendulum_swingup`, or add the statements below to your own model, and press **Optimise**. The horizon T and step dt come from the model and can be changed in the tab; the other settings are the iteration limit, whether the control limits apply, box QP or naive clamping, and a zero or random initial control sequence. The cost per iteration is drawn while the solver runs, and **Cancel** stops it. The result shows the phase portrait, the states, and the controls as a staircase (zero-order hold) with their limits. **play** animates a marker along the trajectory, and **Export CSV** writes t, the states, the controls and the gains K. The dynamics are one RK4 step per dt with exact dual-number Jacobians of that step, as in the library.
+
+The screenshot is the torque-limited pendulum (|u| ≤ 2 N·m, T = 6 s): 67 iterations to J = 8.70265e-05, the same as benchmark case P2. The controls sit on their limits most of the time.
+
+The other tabs simulate the model with every control set to 0.
+
 ### The model language
 ```
 # Lorenz (1963)
@@ -228,8 +249,13 @@ init x = 1, y = 1, z = 1         # a state without init starts at 0 (with a warn
 - Operators `+ - * / ^` (with `^` right-associative, and `-x^2` = `-(x^2)`), parentheses, numbers like `1.5e-3`, the time `t` and the constant `pi`.
 - Functions: `sin cos tan asin acos atan atan2 sinh cosh tanh exp log sqrt abs sign min max pow`.
 - Comments start with `#` or `//`. A `;` separates statements on one line.
+- Optimal control (v0.5), used only by the Optimise tab and `nds_run --ilqr`:
+  - `control u in [lo, hi], v` declares controls (at most 4), usable in equations, `let`s and the running cost. The limits are expressions of the parameters; a control without `in [..]` is unlimited.
+  - `cost running = expr` is ℓ(t, x, u), integrated over the horizon (multiplied by dt at each step); `cost final = expr` is φ(x(T)) and may not use a control. Each may be given once; at least one is needed.
+  - `horizon T = 6, dt = 0.01` sets the default horizon (without it: T = 5, dt = 0.01).
+  - Costs can use `let` helpers. Their first and second derivatives come from the same tape evaluated with `Dual<Dual<double>>`.
 
-The source is parsed by a Pratt parser into a syntax tree. That tree is constant-folded and compiled into a flat stack-machine tape. The same tape is evaluated with `double` for f(t, x) and with `Dual<double>` for the exact Jacobian, so the implicit solvers and the stability analysis need no finite differences. Models with up to 12 states are dispatched at run time to the compile-time-sized solvers.
+The source is parsed by a Pratt parser into a syntax tree. That tree is constant-folded and compiled into a flat stack-machine tape. The same tape is evaluated with `double` for f(t, x) and with `Dual<double>` for the exact Jacobian, so the implicit solvers and the stability analysis need no finite differences. Models with up to 12 states are dispatched at run time to the compile-time-sized solvers, and for iLQR to one of 12 × 4 compiled (states, controls) instantiations.
 
 A model is detected as **partitioned** when it has an even number of states, does not use `t`, and the first half of the equations (positions q) depend only on the second half of the states (momenta p) and vice versa, i.e. q' = g(p), p' = F(q). The `kepler` and `pendulum` examples are written that way. Only then are **Velocity Verlet** and **Forest–Ruth 4** enabled. These two need a separable Hamiltonian (ADR-6). All 8 solvers are rk4, dp45, cn, be, midpoint, gl4, verlet and fr4.
 
@@ -246,7 +272,14 @@ nds_run --preset lorenz --maxima z --points 2000 --out zmax.csv
 nds_run --preset henon_heiles --param y0=-0.1 --section x=0:up --points 5000 --out hh.csv
 nds_run --preset duffing_pd --strobe "2*pi/w" --transient 4488 --points 64 \
         --sweep gam=0.30:0.35:200 --lyap1 --threads 4 --out sweep.csv
+# v0.5 trajectory optimisation (model needs control + cost)
+nds_run --preset pendulum_swingup --ilqr --out swing.csv          # CSV: t, states, controls
+nds_run --preset pendulum_swingup --ilqr --horizon 4 --iterations # override T; print every iteration
+nds_run --preset double_pendulum_swingup --ilqr --clamp           # naive clamping instead of the box QP
 ```
+Other iLQR flags: `--dt H`, `--max-iter N` (default 1000), `--no-limits`, `--random-init SEED` (initial controls uniform within the limits). `--check` also lists the controls, costs and horizon.
+
+Typed-in models are slower than compiled ones because every f, cost and Jacobian evaluation interprets the tape. With GCC 13.3 on this container (3 runs each of `nds_run --ilqr`, against `swing_up`): the pendulum (P2) takes 58–75 ms against 12.7 ms compiled, and the double pendulum (D1) 1.88–1.90 s against 230 ms. Iterations and costs are the same (67 and 8.70265e-05; 341 and 0.0143748).
 Other run flags: `--init NAME=VALUE` overrides an initial value, and `--stride K` writes only every K-th row to the CSV.
 
 Other chaos flags: `--lyapunov max`, `--tau` (time between re-orthonormalizations), `--minima VAR`, `--t-max`, and `--follow`, which starts each sweep value from the previous value's final state instead of restarting (not deterministic across thread counts, so it runs serially).
@@ -461,6 +494,13 @@ Trajectory-optimisation checks (v0.5), in `test_controlled_systems.cpp`, `test_b
 - **Regularisation.** A cost with ℓ_uu < 0 at the start (ℓ = −cos u at u ≈ π) makes the first backward pass fail; μ is raised 7 times (to 134), the pass succeeds, and the cost then decreases monotonically.
 - **Swing-ups.** Unlimited pendulum (T = 4 s) and limited pendulum (|u| ≤ 2, T = 6 s) end within 1e-2 and 2e-2 of upright; the double pendulum (|τ| ≤ 20, T = 5 s) within 5e-2 rad. No control exceeds its limit.
 
+Model-language optimisation checks (v0.5), in `test_runtime_opt.cpp`:
+- **Parsing.** `control`, `cost` and `horizon` statements, defaults without a horizon, evaluation with and without controls, and 13 error cases: lower limit not below upper, a limit that depends on a state, a control in the final cost (directly or through a `let`), a cost given twice, a cost that is neither `running` nor `final`, an unknown horizon key, dt > T, T ≤ 0, a duplicate or state-clashing control name, more than 4 controls, and `cost` used as a parameter name.
+- **Presets equal the compiled systems.** At 10 random states and torques, `pendulum_swingup` gives the same derivatives as `ControlledPendulum` to 1e-14 (relative) and `double_pendulum_swingup` as `ControlledDoublePendulum` to 1e-12.
+- **Cost derivatives.** ℓ, ℓ_u, ℓ_uu, φ, φ_x and φ_xx from the tape with nested duals equal the analytic `QuadraticCost` values (to 1e-18 for ℓ terms, 1e-14 for φ terms).
+- **Same answer as the compiled solver.** `optimize()` on the typed-in P2 takes the same number of iterations as `ilqr<2,1>` on `ControlledPendulum`, with cost equal to 1e-10 (relative) and end state to 1e-10; the progress callback runs once per iteration.
+- **Run-time options.** Missing control or cost and a wrong x0 length give errors; a cancel flag set beforehand stops before the first iteration; a horizon override, random start without limits, and a 4-state model with 4 limited controls all converge with every control inside its limits.
+
 ---
 
 ## Benchmark: `lorenz_and_vanderpol`
@@ -647,7 +687,7 @@ The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, c
 ## Repository layout
 ```
 include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp stability.hpp
-               io.hpp systems.hpp types.hpp nds.hpp chaos.hpp runtime.hpp runtime_chaos.hpp
+               io.hpp systems.hpp types.hpp nds.hpp chaos.hpp runtime.hpp runtime_chaos.hpp runtime_opt.hpp
                trajectory_opt.hpp
                chaos/{lyapunov.hpp, poincare.hpp, bifurcation.hpp}
                opt/{discretize.hpp, cost.hpp, box_qp.hpp, ilqr.hpp}
@@ -657,7 +697,7 @@ apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
                test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
                test_lyapunov.cpp test_poincare.cpp test_bifurcation.cpp
-               test_controlled_systems.cpp test_box_qp.cpp test_ilqr.cpp
+               test_controlled_systems.cpp test_box_qp.cpp test_ilqr.cpp test_runtime_opt.cpp
 python/        plot_v010.py plot_v020.py plot_v040.py plot_v050.py
 docs/          DESIGN_RATIONALE.md  images/
 cmake/         CompilerWarnings.cmake
