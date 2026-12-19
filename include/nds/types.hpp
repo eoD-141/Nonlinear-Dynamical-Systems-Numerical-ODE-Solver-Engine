@@ -16,9 +16,13 @@ using Vec = std::array<T, N>;
 template <std::size_t N>
 using State = Vec<double, N>;
 
-/// Dense N x N matrix stored row-major as an array of rows.
+/// Dense R x C matrix stored row-major as an array of rows (v0.5).
+template <std::size_t R, std::size_t C>
+using Mat = std::array<std::array<double, C>, R>;
+
+/// Dense N x N matrix stored row-major as an array of rows (the same type as Mat<N, N>).
 template <std::size_t N>
-using Matrix = std::array<std::array<double, N>, N>;
+using Matrix = Mat<N, N>;
 
 /// Options common to adaptive integrators.
 struct SolverOptions {

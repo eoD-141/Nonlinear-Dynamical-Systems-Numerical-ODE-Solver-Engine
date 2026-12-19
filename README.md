@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. Small Python scripts plot the CSV output.
 
-**Version 0.4.0** adds chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.5.0** adds **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -10,12 +10,12 @@ For why the solvers, tolerances and step controllers are built this way, see the
 |---|---|
 | `autodiff.hpp`: `Dual<T>` numbers and an exact Jacobian | v0.1.0 |
 | `integrators.hpp`: RK4, Dormand–Prince 5(4) with FSAL and PI control, implicit θ-method (Crank–Nicolson / Backward Euler) with damped Newton | v0.1.0 |
-| `linalg.hpp`: dense LU with partial pivoting, weighted RMS norm | v0.1.0 |
+| `linalg.hpp`: dense LU with partial pivoting, weighted RMS norm; Cholesky and rectangular products (v0.5) | v0.1.0 / v0.5.0 |
 | `io.hpp`: CSV trajectory and summary writers | v0.1.0 |
 | `symplectic.hpp`: Velocity Verlet, Forest–Ruth 4 (separable H), Gauss–Legendre 2 and 4 (implicit midpoint, order-4 Gauss; any H) | v0.2.0 |
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
-| `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing | v0.1.0 / v0.2.0 / v0.4.0 |
+| `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing; torque-driven pendulum, double pendulum and acrobot | v0.1.0 / v0.2.0 / v0.4.0 / v0.5.0 |
 | `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 9 example models | v0.3.0 / v0.4.0 |
 | `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
 | `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot) | v0.3.0 |
@@ -23,7 +23,9 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `chaos/poincare.hpp`: Poincaré sections (plane, maxima, minima, stroboscopic) with Hénon's crossing step | v0.4.0 |
 | `chaos/bifurcation.hpp`: OpenMP parameter sweeps, deterministic for any thread count | v0.4.0 |
 | `runtime_chaos.hpp`: the three tools on typed-in models, with progress and cancel | v0.4.0 |
-| `trajectory_opt.hpp`: iLQR | planned v0.5 |
+| `opt/ilqr.hpp`: iLQR with regularisation, line search, box-limited controls and feedback gains; closed-loop tracking | v0.5.0 |
+| `opt/box_qp.hpp`: box-constrained QP by projected Newton | v0.5.0 |
+| `opt/discretize.hpp`, `opt/cost.hpp`: RK4 zero-order-hold map with exact Jacobians; quadratic costs and general costs differentiated with nested dual numbers | v0.5.0 |
 
 ---
 
@@ -42,6 +44,7 @@ You need CMake ≥ 3.20 and a C++20 compiler. Tests download Catch2 v3.7.1 throu
    ctest --preset msvc-release
    .\build\msvc\Release\lorenz_and_vanderpol.exe out
    .\build\msvc\Release\duffing_chaos.exe out_v040 --quick   # v0.4 benchmark, reduced sizes; drop --quick for the full run
+   .\build\msvc\Release\swing_up.exe out_v050                # v0.5 iLQR swing-up benchmark (about 1 s)
    ```
 
 ### Linux / macOS (GCC or Clang)
@@ -57,7 +60,7 @@ python3 python/plot_v010.py out      # needs numpy + matplotlib
 | Option | Default | Effect |
 |---|---|---|
 | `NDS_BUILD_TESTS` | ON | Catch2 unit tests (`nds_tests`) |
-| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift`, `stability_demo` and `duffing_chaos` |
+| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift`, `stability_demo`, `duffing_chaos` and `swing_up` |
 | `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. Two loops are parallel: the multi-start equilibrium search in `stability.hpp` (`analyze_all`) and the parameter sweeps in `chaos/bifurcation.hpp`. Without OpenMP both run serially with the same results. |
 | `NDS_NATIVE` | OFF | GCC/Clang only: `-march=native` |
 | `NDS_BUILD_APPS` | ON | `nds_run` command-line runner (no extra dependencies) |
@@ -148,6 +151,30 @@ SweepResult r = sweep(linspace(0.30, 0.35, 200), {1.0, 0.0},
     }, opt);
 ```
 `max_lyapunov<N>` computes λ₁ only, with one dual sweep per evaluation instead of N. `Section<N>::plane(var, value, direction)` and `Section<N>::minima(var)` give the other section types. For typed-in models, `runtime_chaos.hpp` has `nds::lyapunov` and `nds::poincare`, which take a compiled model, and `nds::bifurcation`, which takes the model source and recompiles it for each parameter value. This snippet compiles with GCC 13.3 (`-Wall -Wextra -Wshadow`, no warnings), and the values in the comment are the ones it printed.
+
+### Trajectory optimisation (v0.5)
+
+```cpp
+using namespace nds::opt;
+nds::systems::ControlledPendulum pend;            // Li & Todorov (2004) parameters, theta = 0 hanging
+const double h = 0.01;                            // 600 steps = 6 s
+QuadraticCost<2, 1> cost;
+cost.h = h;
+cost.R[0][0] = 1e-5;                              // running cost 1/2 r u^2 dt
+cost.Qf = {{{1.0, 0.0}, {0.0, 1.0}}};             // terminal cost 1/2 |x_K - x*|^2
+cost.x_target = {3.14159265358979323846, 0.0};    // upright
+ControlLimits<1> limits({-2.0}, {2.0});           // |u| <= 2 N m
+auto r = ilqr<2, 1>(pend, cost, nds::State<2>{0.0, 0.0},
+                    std::vector<nds::Vec<double, 1>>(600, {0.0}), h, limits);
+// r.u: optimal torques, r.x: states, r.K: feedback gains, r.history: one line per iteration
+// r.iterations = 67, r.cost = 8.70265e-05, r.x.back() = (3.14149, 2.93e-05), r.stop_reason = "rel tol"
+
+// Track the plan on a heavier pendulum with u = u_bar + K (x - x_bar), clamped to the limits
+nds::systems::ControlledPendulum heavier = pend;
+heavier.m = 1.02;
+auto x_closed = track<2, 1>(heavier, r, nds::State<2>{0.0, 0.0}, limits, true);
+```
+A controlled system is any functor `f(t, x, u, dx)` templated on the scalar type, like the uncontrolled systems. For costs other than quadratic, `make_general_cost<N, M>(l, phi, h)` takes two generic lambdas, `l(t, x, u)` and `phi(x)`, and differentiates them exactly to second order with `Dual<Dual<double>>`. `IlqrOptions` holds the tolerances, the regularisation schedule, `limit_method` (`BoxQP` or `Clamp`) and `discretization` (`RK4` or `Euler`). The numbers in the comment are the ones this code printed with GCC 13.3 (the `P2` case of the benchmark below).
 
 ---
 
@@ -325,6 +352,27 @@ so one Runge–Kutta step of size −g(x_a) from the start of the step lands on 
 
 **Bifurcation sweeps.** Each parameter value is an independent job: the model is compiled with that value, integrated from the same initial state through the transient, and its section points (and optionally λ₁) are stored in the slot for that index. The loop is `#pragma omp parallel for schedule(dynamic)` over a signed index, which MSVC's OpenMP 2.0 accepts. Because no job reads another's result, the output is bit-identical for any number of threads.
 
+### Trajectory optimisation with iLQR (v0.5)
+
+**Problem.** Minimise J = φ(x_K) + Σ_k ℓ(x_k, u_k) over u_0 … u_{K−1}, subject to x_{k+1} = F(x_k, u_k), a given x_0 and lo ≤ u_k ≤ hi (Li & Todorov 2004, Eqs. 1–2; box form from Tassa, Mansard & Todorov 2014, Eq. 8). F is one classical RK4 step of size h with u held constant over the step. A = ∂F/∂x and B = ∂F/∂u come from N + M dual-number sweeps through the whole RK4 step, so they are the exact derivatives of the discrete map, not of the ODE. The quadratic cost is ℓ = h[½(x − x*)ᵀQ(x − x*) + ½(u − u*)ᵀR(u − u*)] and φ = ½(x_K − x*)ᵀQ_f(x_K − x*). The factor h makes Σℓ a Riemann sum of the continuous running cost.
+
+**Backward pass** (Tassa, Erez & Todorov 2012, Eqs. 5 and 10, without the second derivatives of F, which is what makes it iLQR rather than DDP). From V_x = φ_x, V_xx = φ_xx at k = K, with V′ the value at k + 1:
+
+```
+Q_x  = ℓ_x + Aᵀ V′_x                 Q_u  = ℓ_u + Bᵀ V′_x
+Q_xx = ℓ_xx + Aᵀ V′_xx A
+Q̃_uu = ℓ_uu + Bᵀ (V′_xx + μI) B      Q̃_ux = ℓ_ux + Bᵀ (V′_xx + μI) A
+k = −Q̃_uu⁻¹ Q_u                      K = −Q̃_uu⁻¹ Q̃_ux
+V_x  = Q_x + Kᵀ Q_uu k + Kᵀ Q_u + Q_uxᵀ k
+V_xx = Q_xx + Kᵀ Q_uu K + Kᵀ Q_ux + Q_uxᵀ K
+```
+
+The last two lines are the "improved" value update (their Eqs. 11), which stays correct when μ > 0. If the Cholesky factorisation of Q̃_uu fails, μ is raised and the pass restarts. μ follows their quadratic schedule with μ_min = 10⁻⁶ and Δ₀ = 2.
+
+**Control limits.** With limits, k is the solution of the box QP min ½δuᵀQ̃_uu δu + δuᵀQ_u subject to lo − u_k ≤ δu ≤ hi − u_k, found by projected Newton: indices at a bound whose gradient points outward are clamped, a Newton step is taken on the free ones, and a projected backtracking search with the Armijo condition (γ = 0.1) keeps the step feasible (Tassa, Mansard & Todorov 2014, Eqs. 15–19). The rows of K for clamped controls are zero, as in their paper and in Todorov & Li (2005).
+
+**Forward pass.** û_k = u_k + αk_k + K_k(x̂_k − x_k), x̂_{k+1} = F(x̂_k, û_k), for α = 1, ½, ¼, … The step is accepted when the actual reduction divided by the expected reduction −(αΣkᵀQ_u + ½α²ΣkᵀQ_uu k) exceeds c₁ = 10⁻⁴ (Tassa 2012, Eq. 13; the paper gives no value for c₁, so 10⁻⁴ and the halving are this library's choices). The iteration stops when an accepted step lowers J by less than 10⁻⁸|J|, or when max‖k‖∞ < 10⁻⁸ with μ = 0.
+
 ## Numerical verification (`nds_tests`)
 
 Built with GCC 13.3, `-O3`, on a cloud Linux container. The observed order is p = log₂(e(h)/e(h/2)).
@@ -402,6 +450,16 @@ Chaos checks (v0.4), in `test_lyapunov.cpp`, `test_poincare.cpp` and `test_bifur
 - **Known zeros and decay.** The harmonic oscillator (a rotation) gives |λ| < 1e-9. On the pendulum's regular orbit λ₁ decays like 1/T: 0.0320, 0.00607, 0.000825 at T = 10², 10³, 10⁴. After every renormalization max |QᵀQ − I| is about 5e-16.
 - **Sections.** On the harmonic oscillator, 20 crossings of x = 0 land at t = 3π/2 + 2πm within 1e-11 with |v| − 1 ≈ 1.1e-11, and maxima and minima of x = sin t are found at π/2 + 2πm and 3π/2 with |x| = 1 within 1e-11. Strobe points of a forced linear oscillator match the analytic steady state to 1e-9. Lorenz maxima of z satisfy z' = xy − βz = 0 to 1e-9. Hénon–Heiles crossings with fixed-step Forest–Ruth keep H = 1/8 within 1e-7. Hénon's step is at least 100× more accurate than linear interpolation.
 - **Determinism.** A sweep gives bit-identical output on 1 and 4 threads (GCC) and on 1 to 20 threads (MSVC).
+
+Trajectory-optimisation checks (v0.5), in `test_controlled_systems.cpp`, `test_box_qp.cpp` and `test_ilqr.cpp`:
+- **Controlled models.** With zero torque, the controlled pendulum and double pendulum give bit-identical derivatives to `SimplePendulum` and `DoublePendulumLagrangian`. Along arbitrary states and torques, the energy rate (a dual-number derivative of E along f) equals the input power: −μθ̇² + uθ̇ for the pendulum to 1e-13, τ₁ω₁ + τ₂(ω₂ − ω₁) for the double pendulum to 1e-11. This checks the generalised forces Q₁ = τ₁ − τ₂, Q₂ = τ₂.
+- **Discrete Jacobians.** A and B of the RK4 step agree with central differences (step 1e-6) to 1e-8 for both pendulums, and the dual sweep returns exactly the same F as the double-precision step.
+- **Gradient.** The adjoint gradient dJ/du_k agrees with central differences of J to 1.0e-9 (largest entry 2.8e-2) on a 60-step pendulum problem.
+- **Linear-quadratic problem.** For linear dynamics and a quadratic cost the local model is exact, so one step with α = 1 and μ = 0 must reach the optimum. On a double integrator with K = 50, the first iteration is accepted with α = 1 and actual/expected reduction = 1 (to 1e-8), the second finds max‖k‖ = 1.8e-14 and stops, and the controls agree with the independent batch solution (the dense quadratic in all 50 controls solved by LU) to 1e-10.
+- **Box QP.** 400 random problems (M = 2 and 4) give the same minimiser as brute-force enumeration of all 3^M active sets, to 1e-9. Started on the right clamped set, the solver needs one factorisation and one Newton step (the lemma in Tassa et al. 2014). Clamped rows get zero gain.
+- **Cost derivatives.** Gradients and Hessians from `Dual<Dual<double>>` match the analytic ones of a quadratic cost and of x₀u² + sin x₁ and 1 − cos(x₀ − π) to 1e-14.
+- **Regularisation.** A cost with ℓ_uu < 0 at the start (ℓ = −cos u at u ≈ π) makes the first backward pass fail; μ is raised 7 times (to 134), the pass succeeds, and the cost then decreases monotonically.
+- **Swing-ups.** Unlimited pendulum (T = 4 s) and limited pendulum (|u| ≤ 2, T = 6 s) end within 1e-2 and 2e-2 of upright; the double pendulum (|τ| ≤ 20, T = 5 s) within 5e-2 rad. No control exceeds its limit.
 
 ---
 
@@ -523,6 +581,51 @@ On the laptop the speedup flattens between 16 and 20 threads. Compiling the mode
 
 `python python/plot_v040.py out` draws the diagram with λ₁, the two sections and the accuracy plot.
 
+## Benchmark: `swing_up` (v0.5)
+
+`./swing_up out` (about 1 s with GCC 13.3) solves seven swing-up problems from rest, hanging down, with all controls starting at zero and h = 0.01 s. The pendulum uses the parameters and cost of Li & Todorov (2004, Eqs. 33–35): m = l = 1, g = 9.8, damping μ = 0.01, r = 10⁻⁵, terminal cost ½(θ − π)² + ½θ̇². They do not state the horizon, the time step or the start states, so the horizons below are my choices and their Table 1 (5 iterations, 0.26 s for the pendulum) is not a target. The double pendulum and acrobot have unit masses and lengths, g = 9.81, R = 10⁻³I, Q_f = diag(100, 100, 10, 10).
+
+| case | problem | iterations | stop | cost J | end error | time | max \|u\| | on limit | DP45 gap |
+|---|---|---|---|---|---|---|---|---|---|
+| P1 | pendulum, no limit, T = 4 s | 51 | rel tol | 1.276e-4 | 6.6e-5 | 5.2 ms | 4.00 | – | 9.6e-7 |
+| P1e | P1 with an explicit-Euler model | 49 | rel tol | 1.150e-4 | 6.3e-5 | 1.6 ms | 3.87 | – | 5.43 |
+| P2s | \|u\| ≤ 2, T = 4 s | 10 | rel tol | 0.839 | 1.29 | 1.0 ms | 2.00 | 99.8 % | 8.7e-8 |
+| P2 | \|u\| ≤ 2, T = 6 s, box QP | 67 | rel tol | 8.703e-5 | 9.9e-5 | 12.6 ms | 2.00 | 59.5 % | 8.8e-7 |
+| P2c | P2 with naive clamping | 6 | μ > μ_max | 0.185 | 0.56 | 4.8 ms | 2.00 | 48.3 % | 1.4e-7 |
+| D1 | double pendulum, 2 torques, \|τ\| ≤ 20, T = 5 s | 341 | rel tol | 1.437e-2 | 7.2e-4 | 354 ms | 6.48 | 0 % | 8.2e-2 |
+| A1 | acrobot, elbow torque only, \|τ\| ≤ 20, T = 5 s | 536 | rel tol | 2.274e-2 | 6.5e-3 | 355 ms | 10.14 | 0 % | 1.0e-1 |
+
+End error is the largest of |angle − π| (mod 2π) and |rate| at t = T. DP45 gap is the largest difference between the optimised RK4 trajectory and a DP45 re-simulation (rtol 10⁻¹⁰) of the same piecewise-constant controls. The table is from GCC 13.3 (`-O3`); wall times are single runs on a cloud container.
+
+**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run) gives the same iteration counts, costs and end errors for every pendulum case, and the same restart and tracking tables digit for digit. The double pendulum and acrobot differ slightly: D1 takes 344 iterations (GCC 341) and reaches the same cost 0.0143748 and end error 7.212e-4 (DP45 gap 8.25e-2 vs 8.22e-2). A1 takes 590 iterations (GCC 536) and reaches cost 0.0227378 (GCC 0.022738) with end error 6.487e-3 (GCC 6.505e-3). These two runs need hundreds of iterations, and I attribute the differences to rounding differences between the two compilers' builds growing over the iterations; I have not traced them further. Times on MSVC: P1 6.6 ms, P2 17.6 ms, D1 380 ms, A1 465 ms.
+
+What the table shows:
+- **Discretisation matters.** P1e optimises the Euler model just as well (lower J, small end error), but the real dynamics driven by those controls end 5.4 rad away. The RK4 plans stay within 10⁻⁶ of DP45 for the pendulum. For the double pendulum and acrobot the gap is 0.08 to 0.1 rad: near the upright position the system is unstable, so the RK4 error at h = 0.01 is amplified. In practice the feedback gains, not the open-loop plan, have to absorb this.
+- **Limits.** With |u| ≤ 2 N·m against mgl = 9.8 N·m the pendulum has to pump. In 4 s (P2s) iLQR from u = 0 stops in a local minimum short of upright, with the torque on its limit 99.8 % of the time; I have not established whether a 4 s swing-up is possible at all with this limit. With 6 s (P2) it swings up in three pumps. Naive clamping (P2c) on the same problem fails: the line search finds no acceptable step after 6 iterations and μ passes 10¹⁰, at J = 0.185. This agrees with Tassa et al. (2014), who report that clamping "barely converges".
+- **The acrobot was swung up** with the elbow torque alone, which the plan did not count on.
+
+**Random restarts** (P2, 10 runs, initial u_k uniform in [−2, 2], seed 2026): all 10 reach the same cost 8.70265e-5 with end errors 9.85e-5 to 9.91e-5, in 42 to 114 iterations. On this problem the result did not depend on the initial controls.
+
+**Feedback gains under model error.** The P2 plan applied to a perturbed pendulum, open loop (ū_k) and closed loop (ū_k + K_k(x − x̄_k), clamped to ±2):
+
+| perturbation | open-loop end error | closed-loop end error |
+|---|---|---|
+| none | 9.9e-5 | 9.9e-5 |
+| mass +2 % | 2.21 | 2.1e-2 |
+| mass +10 % | 6.00 | 3.70 |
+| θ₀ + 0.05 rad | 1.92 | 2.3e-4 |
+| mass +10 % and θ₀ + 0.05 rad | 5.95 | 4.52 |
+
+The gains recover from an initial offset and a small mass error. With 10 % more mass they do not: the plan already uses the full ±2 N·m for 60 % of the time, and the gains of clamped controls are zero by construction, so there is no torque left to correct with. Re-planning from the current state (model-predictive control) is the usual fix and is not part of v0.5.
+
+`python python/plot_v050.py out` draws the convergence of every case, θ(t) and u(t) for the pendulum cases and the double-pendulum angles and torques, and writes the animations shown here.
+
+![iLQR convergence](docs/images/swingup_convergence.png)
+
+| Pendulum, \|u\| ≤ 2 N·m (P2) | Double pendulum (D1) | Acrobot (A1) |
+|---|---|---|
+| ![P2 swing-up](docs/images/swingup_P2.gif) | ![D1 swing-up](docs/images/swingup_D1.gif) | ![A1 swing-up](docs/images/swingup_A1.gif) |
+
 ## Demo: `stability_demo` (v0.2)
 
 `./stability_demo out` prints each equilibrium, its eigenvalues and its type, and writes `out/stability.csv`:
@@ -545,14 +648,17 @@ The Hopf value ρ_H = σ(σ + β + 3)/(σ − β − 1) is from Strogatz 2015, c
 ```
 include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp stability.hpp
                io.hpp systems.hpp types.hpp nds.hpp chaos.hpp runtime.hpp runtime_chaos.hpp
+               trajectory_opt.hpp
                chaos/{lyapunov.hpp, poincare.hpp, bifurcation.hpp}
+               opt/{discretize.hpp, cost.hpp, box_qp.hpp, ilqr.hpp}
                expr/{parser.hpp, model.hpp, presets.hpp}
-examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp duffing_chaos.cpp
+examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp duffing_chaos.cpp swing_up.cpp
 apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke_test.cpp}
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
                test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
                test_lyapunov.cpp test_poincare.cpp test_bifurcation.cpp
-python/        plot_v010.py plot_v020.py plot_v040.py
+               test_controlled_systems.cpp test_box_qp.cpp test_ilqr.cpp
+python/        plot_v010.py plot_v020.py plot_v040.py plot_v050.py
 docs/          DESIGN_RATIONALE.md  images/
 cmake/         CompilerWarnings.cmake
 ```
@@ -584,6 +690,12 @@ cmake/         CompilerWarnings.cmake
 - J. C. Sprott, Lyapunov exponent spectrum software page (Lorenz values). https://sprott.physics.wisc.edu/chaos/lespec.htm
 - Brown University APMA 0340, Duffing equation notes (benchmark parameters). https://www.cfm.brown.edu/people/dobrush/am34/Mathematica/ch3/duffing.html
 - Microsoft Learn, "/openmp (Enable OpenMP Support)" (MSVC implements OpenMP 2.0). https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support
+- W. Li, E. Todorov, "Iterative linear quadratic regulator design for nonlinear biological movement systems," *Proc. ICINCO 2004*, 222–229. doi:10.5220/0001143902220229
+- Y. Tassa, T. Erez, E. Todorov, "Synthesis and stabilization of complex behaviors through online trajectory optimization," *Proc. IEEE/RSJ IROS 2012*, 4906–4913.
+- Y. Tassa, N. Mansard, E. Todorov, "Control-limited differential dynamic programming," *Proc. IEEE ICRA 2014*, 1168–1175. doi:10.1109/ICRA.2014.6907001
+- E. Todorov, W. Li, "A generalized iterative LQG method for locally-optimal feedback control of constrained nonlinear stochastic systems," *Proc. American Control Conference 2005*, 300–306.
+- D. Q. Mayne, "A second-order gradient method of optimizing non-linear discrete time systems," *Int. J. Control* 3, 85–95, 1966; D. H. Jacobson, D. Q. Mayne, *Differential Dynamic Programming*, American Elsevier, 1970 (background on DDP; not read).
+- M. W. Spong, "The swing up control problem for the Acrobot," *IEEE Control Systems* 15(1), 49–55, 1995. doi:10.1109/37.341864 (not read; the acrobot here uses unit parameters)
 
 ## License
 MIT. See `LICENSE`.

@@ -77,4 +77,105 @@ double norm2(const State<N>& v) {
     return std::sqrt(s);
 }
 
+// ---- v0.5: Cholesky and small rectangular products ---------------------------
+
+/// Cholesky factorisation A = L L^T of a symmetric matrix (Golub & Van Loan,
+/// "Matrix Computations", ch. 4). `ok` is false when A is not (numerically) positive
+/// definite, i.e. a pivot is <= 0 or not finite; this is the definiteness test of iLQR.
+template <std::size_t N>
+struct Cholesky {
+    Matrix<N> L{};   ///< lower triangle holds L; the strict upper triangle is zero
+    bool ok = false;
+};
+
+template <std::size_t N>
+Cholesky<N> cholesky(const Matrix<N>& A) {
+    Cholesky<N> c;
+    for (std::size_t j = 0; j < N; ++j) {
+        double d = A[j][j];
+        for (std::size_t k = 0; k < j; ++k) d -= c.L[j][k] * c.L[j][k];
+        if (!(d > 0.0) || !std::isfinite(d)) return c;   // ok stays false
+        const double ljj = std::sqrt(d);
+        c.L[j][j] = ljj;
+        for (std::size_t i = j + 1; i < N; ++i) {
+            double s = A[i][j];
+            for (std::size_t k = 0; k < j; ++k) s -= c.L[i][k] * c.L[j][k];
+            c.L[i][j] = s / ljj;
+        }
+    }
+    c.ok = true;
+    return c;
+}
+
+/// Solve A x = b given A = L L^T.
+template <std::size_t N>
+State<N> chol_solve(const Cholesky<N>& c, const State<N>& b) {
+    State<N> y{};
+    for (std::size_t i = 0; i < N; ++i) {          // L y = b
+        double s = b[i];
+        for (std::size_t k = 0; k < i; ++k) s -= c.L[i][k] * y[k];
+        y[i] = s / c.L[i][i];
+    }
+    State<N> x{};
+    for (std::size_t ii = N; ii-- > 0;) {          // L^T x = y
+        double s = y[ii];
+        for (std::size_t k = ii + 1; k < N; ++k) s -= c.L[k][ii] * x[k];
+        x[ii] = s / c.L[ii][ii];
+    }
+    return x;
+}
+
+/// C = A B with A (R x K) and B (K x C).
+template <std::size_t R, std::size_t K, std::size_t C>
+Mat<R, C> matmul(const Mat<R, K>& A, const Mat<K, C>& B) {
+    Mat<R, C> out{};
+    for (std::size_t i = 0; i < R; ++i)
+        for (std::size_t k = 0; k < K; ++k) {
+            const double a = A[i][k];
+            for (std::size_t j = 0; j < C; ++j) out[i][j] += a * B[k][j];
+        }
+    return out;
+}
+
+/// C = A^T B with A (K x R) and B (K x C).
+template <std::size_t K, std::size_t R, std::size_t C>
+Mat<R, C> matTmul(const Mat<K, R>& A, const Mat<K, C>& B) {
+    Mat<R, C> out{};
+    for (std::size_t k = 0; k < K; ++k)
+        for (std::size_t i = 0; i < R; ++i) {
+            const double a = A[k][i];
+            for (std::size_t j = 0; j < C; ++j) out[i][j] += a * B[k][j];
+        }
+    return out;
+}
+
+/// y = A x with A (R x C).
+template <std::size_t R, std::size_t C>
+Vec<double, R> matvec(const Mat<R, C>& A, const Vec<double, C>& x) {
+    Vec<double, R> y{};
+    for (std::size_t i = 0; i < R; ++i)
+        for (std::size_t j = 0; j < C; ++j) y[i] += A[i][j] * x[j];
+    return y;
+}
+
+/// y = A^T x with A (R x C).
+template <std::size_t R, std::size_t C>
+Vec<double, C> matTvec(const Mat<R, C>& A, const Vec<double, R>& x) {
+    Vec<double, C> y{};
+    for (std::size_t i = 0; i < R; ++i)
+        for (std::size_t j = 0; j < C; ++j) y[j] += A[i][j] * x[i];
+    return y;
+}
+
+/// A <- (A + A^T) / 2, to remove rounding asymmetry from products such as B^T V B.
+template <std::size_t N>
+void symmetrize(Matrix<N>& A) {
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = i + 1; j < N; ++j) {
+            const double m = 0.5 * (A[i][j] + A[j][i]);
+            A[i][j] = m;
+            A[j][i] = m;
+        }
+}
+
 } // namespace nds::linalg
