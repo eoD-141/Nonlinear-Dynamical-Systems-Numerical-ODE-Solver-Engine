@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NonlinearDynamicsEngine VERSION 0.4.0 LANGUAGES CXX)
+project(NonlinearDynamicsEngine VERSION 0.5.0 LANGUAGES CXX)
 
 option(NDS_BUILD_TESTS    "Build unit tests (fetches Catch2 v3)" ON)
 option(NDS_BUILD_EXAMPLES "Build example/benchmark executables"  ON)
@@ -49,6 +49,10 @@ if(NDS_BUILD_EXAMPLES)
   add_executable(duffing_chaos examples/duffing_chaos.cpp)
   target_link_libraries(duffing_chaos PRIVATE nds::nds)
   nds_set_project_options(duffing_chaos)
+
+  add_executable(swing_up examples/swing_up.cpp)
+  target_link_libraries(swing_up PRIVATE nds::nds)
+  nds_set_project_options(swing_up)
 endif()
 
 # ---- tests ---------------------------------------------------------------
@@ -73,7 +77,10 @@ if(NDS_BUILD_TESTS)
     tests/test_expr.cpp
     tests/test_lyapunov.cpp
     tests/test_poincare.cpp
-    tests/test_bifurcation.cpp)
+    tests/test_bifurcation.cpp
+    tests/test_controlled_systems.cpp
+    tests/test_box_qp.cpp
+    tests/test_ilqr.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)
