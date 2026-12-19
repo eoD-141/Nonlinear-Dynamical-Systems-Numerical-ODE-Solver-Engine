@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// nds_run: solve a model written in the NDS model language from the command line (v0.3).
+// nds_run: solve a model written in the NDS model language from the command line (v0.3; chaos tools v0.4).
 //
 //   nds_run MODEL.ode [options]          or      nds_run --preset lorenz [options]
 //
@@ -14,8 +14,21 @@
 //   --equilibrium V1,V2,...   find and classify an equilibrium from this guess instead of integrating
 //   --list-presets      print the built-in example models;  --print-preset NAME  print one
 //   --check             only compile the model and report its states, parameters and warnings
+//
+// Chaos tools (v0.4):
+//   --lyapunov full|max         Lyapunov spectrum (DP45 on orbit + variational equations)
+//       --transient T  --average T  --tau T     (defaults 100, 1e4, 1; DP45 rtol/atol default 1e-10/1e-12)
+//   --section VAR=VALUE[:up|down|both]   Poincare section of the hyperplane VAR = VALUE (default up)
+//   --maxima VAR | --minima VAR          successive maxima / minima of a state
+//   --strobe EXPR                        stroboscopic section with period EXPR (e.g. 2*pi/w)
+//       --points N  --transient T  --t-max T    (defaults 1000, 0, 1e6)
+//   --sweep NAME=LO:HI:N        bifurcation sweep of a parameter, sampled with the section option above
+//       --lyap1  also compute lambda_1 per value;  --threads N;  --follow (start each value from the last state)
+//   --out FILE.csv              section: t, states;  sweep: p, states (one row per sample);  lyapunov: history
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -37,6 +50,9 @@ int usage(const char* msg = nullptr) {
                  "usage: nds_run MODEL.ode | --preset NAME  [--solver KEY] [--t0 T] [--t1 T] [--h H]\n"
                  "              [--rtol R] [--atol A] [--param NAME=VALUE]... [--init NAME=VALUE]...\n"
                  "              [--out FILE.csv] [--stride K] [--equilibrium V1,V2,...] [--check]\n"
+                 "       nds_run ... --lyapunov full|max [--transient T] [--average T] [--tau T]\n"
+                 "       nds_run ... (--section VAR=VALUE[:up|down|both] | --maxima VAR | --minima VAR | --strobe EXPR)\n"
+                 "                   [--points N] [--transient T] [--t-max T] [--sweep NAME=LO:HI:N [--lyap1] [--threads N] [--follow]]\n"
                  "       nds_run --list-presets | --print-preset NAME\n"
                  "solvers:");
     for (const auto& s : nds::solver_table) std::fprintf(stderr, " %.*s", static_cast<int>(s.key.size()), s.key.data());
@@ -57,6 +73,182 @@ bool split_assign(const std::string& s, std::string& name, double& v) {
     return parse_double(s.substr(eq + 1), v);
 }
 
+
+struct ChaosArgs {
+    std::string lyap_mode, section_spec, maxima_var, minima_var, strobe_expr, sweep_spec, out_path;
+    double transient, average, tau, t_max;
+    std::size_t points;
+    bool lyap1, follow;
+    int threads;
+    bool rtol_given, atol_given;
+};
+
+std::size_t find_state(const std::vector<std::string>& names, const std::string& n) {
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i] == n) return i;
+    std::fprintf(stderr, "nds_run: unknown state '%s'\n", n.c_str());
+    std::exit(2);
+}
+
+int run_chaos(const nds::expr::Model& model, const std::string& src, const std::vector<std::string>& names,
+              const std::vector<double>& x0, nds::RunConfig cfg, const std::map<std::string, double>& params,
+              const ChaosArgs& a) {
+    using namespace nds::chaos;
+    std::ofstream out;
+    if (!a.out_path.empty()) {
+        out.open(a.out_path);
+        if (!out) { std::fprintf(stderr, "nds_run: cannot write %s\n", a.out_path.c_str()); return 1; }
+        out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+
+    // ---- Lyapunov
+    if (!a.lyap_mode.empty() && a.sweep_spec.empty()) {
+        if (a.lyap_mode != "full" && a.lyap_mode != "max") { std::fprintf(stderr, "nds_run: --lyapunov full|max\n"); return 2; }
+        LyapunovOptions o;
+        o.t_transient = a.transient >= 0.0 ? a.transient : 100.0;
+        o.t_total = a.average;
+        o.tau = a.tau;
+        if (cfg.solver == nds::SolverKind::RK4) { o.solver = LyapunovSolver::RK4; o.h = cfg.h; }
+        if (a.rtol_given) o.ode.rtol = cfg.rtol;
+        if (a.atol_given) o.ode.atol = cfg.atol;
+        const auto r = nds::lyapunov(model, x0, cfg.t0, a.lyap_mode == "full", o);
+        if (!r.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", r.error.c_str()); return 1; }
+        std::printf("Lyapunov exponents (%s, transient %g, averaging %g, tau %g, %s):\n", a.lyap_mode.c_str(), o.t_transient,
+                    o.t_total, o.tau, o.solver == LyapunovSolver::RK4 ? "RK4" : "DP45");
+        for (std::size_t j = 0; j < r.exponents.size(); ++j)
+            std::printf("  lambda_%zu = % .6f  +- %.1e (batch-means standard error)\n", j + 1, r.exponents[j], r.std_error[j]);
+        std::printf("  sum = %.10f", r.sum);
+        if (std::isfinite(r.kaplan_yorke)) std::printf(", Kaplan-Yorke dimension = %.5f", r.kaplan_yorke);
+        std::printf("\n  steps %zu (rejected %zu), f evals %zu, J*w sweeps %zu, renormalizations %zu, max |QtQ-I| %.1e, %.1f ms%s\n",
+                    r.stats.accepted, r.stats.rejected, r.stats.f_evals, r.jvp_sweeps, r.renormalizations,
+                    r.orthogonality_error, elapsed(), r.success ? "" : "  (FAILED)");
+        if (out.is_open()) {
+            out << "t";
+            for (std::size_t j = 0; j < r.exponents.size(); ++j) out << ",lambda" << j + 1;
+            out << "\n";
+            for (std::size_t i = 0; i < r.t.size(); ++i) {
+                out << r.t[i];
+                for (double v : r.history[i]) out << ',' << v;
+                out << '\n';
+            }
+        }
+        return r.success ? 0 : 1;
+    }
+
+    // ---- section definition
+    nds::RuntimeSection sec;
+    int kinds = 0;
+    if (!a.section_spec.empty()) {
+        ++kinds;
+        const auto eq = a.section_spec.find('=');
+        if (eq == std::string::npos) { std::fprintf(stderr, "nds_run: --section VAR=VALUE[:up|down|both]\n"); return 2; }
+        std::string var = a.section_spec.substr(0, eq), rest = a.section_spec.substr(eq + 1), dir = "up";
+        if (const auto c = rest.find(':'); c != std::string::npos) { dir = rest.substr(c + 1); rest = rest.substr(0, c); }
+        double v;
+        if (!parse_double(rest, v)) { std::fprintf(stderr, "nds_run: bad section value '%s'\n", rest.c_str()); return 2; }
+        sec.kind = SectionKind::Hyperplane;
+        sec.var = find_state(names, var);
+        sec.offset = v;
+        sec.direction = dir == "up" ? 1 : dir == "down" ? -1 : dir == "both" ? 0 : 2;
+        if (sec.direction == 2) { std::fprintf(stderr, "nds_run: section direction must be up, down or both\n"); return 2; }
+    }
+    if (!a.maxima_var.empty()) { ++kinds; sec.kind = SectionKind::Maxima; sec.var = find_state(names, a.maxima_var); }
+    if (!a.minima_var.empty()) { ++kinds; sec.kind = SectionKind::Minima; sec.var = find_state(names, a.minima_var); }
+    if (!a.strobe_expr.empty()) { ++kinds; sec.kind = SectionKind::Stroboscopic; sec.period_expr = a.strobe_expr; }
+    if (kinds != 1) { std::fprintf(stderr, "nds_run: give exactly one of --section, --maxima, --minima, --strobe\n"); return 2; }
+    SectionOptions so;
+    so.max_points = a.points;
+    so.t_transient = a.transient >= 0.0 ? a.transient : 0.0;
+    so.t_max = a.t_max;
+
+    if (a.sweep_spec.empty()) {
+        const auto r = nds::poincare(model, cfg, x0, sec, so);
+        if (!r.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", r.error.c_str()); return 1; }
+        std::printf("section: %zu points, accepted steps %zu, extra f evals %zu, max |g| at points %.1e, %.1f ms\n",
+                    r.x.size(), r.stats.accepted, r.extra_f_evals, r.max_residual, elapsed());
+        if (sec.kind == SectionKind::Stroboscopic) std::printf("period T = %.15g\n", r.period);
+        if (out.is_open()) {
+            out << 't';
+            for (const auto& n : names) out << ',' << n;
+            out << '\n';
+            for (std::size_t i = 0; i < r.x.size(); ++i) {
+                out << r.t[i];
+                for (double v : r.x[i]) out << ',' << v;
+                out << '\n';
+            }
+        } else {
+            for (std::size_t i = 0; i < std::min<std::size_t>(r.x.size(), 10); ++i) {
+                std::printf("  t=%.10g", r.t[i]);
+                for (std::size_t k = 0; k < names.size(); ++k) std::printf(" %s=%.10g", names[k].c_str(), r.x[i][k]);
+                std::printf("\n");
+            }
+            if (r.x.size() > 10) std::printf("  ... (use --out to save all points)\n");
+        }
+        return r.success ? 0 : 1;
+    }
+
+    // ---- sweep
+    nds::RuntimeSweepConfig sc;
+    {
+        const auto eq = a.sweep_spec.find('=');
+        const auto c1 = a.sweep_spec.find(':', eq == std::string::npos ? 0 : eq);
+        const auto c2 = c1 == std::string::npos ? std::string::npos : a.sweep_spec.find(':', c1 + 1);
+        double lo = 0.0, hi = 0.0, n = 0.0;
+        if (eq == std::string::npos || c1 == std::string::npos || c2 == std::string::npos ||
+            !parse_double(a.sweep_spec.substr(eq + 1, c1 - eq - 1), lo) ||
+            !parse_double(a.sweep_spec.substr(c1 + 1, c2 - c1 - 1), hi) || !parse_double(a.sweep_spec.substr(c2 + 1), n) ||
+            n < 1) {
+            std::fprintf(stderr, "nds_run: --sweep NAME=LO:HI:N\n");
+            return 2;
+        }
+        sc.param = a.sweep_spec.substr(0, eq);
+        sc.values = linspace(lo, hi, static_cast<std::size_t>(n));
+    }
+    sc.overrides = params;
+    sc.x0 = x0;
+    sc.run = cfg;
+    sc.section = sec;
+    sc.samples = so;
+    sc.lyapunov1 = a.lyap1;
+    sc.lyap.t_transient = a.transient >= 0.0 ? a.transient : 100.0;
+    sc.lyap.t_total = a.average;
+    sc.lyap.tau = a.tau;
+    if (a.rtol_given) sc.lyap.ode.rtol = cfg.rtol;
+    if (a.atol_given) sc.lyap.ode.atol = cfg.atol;
+    sc.sweep.mode = a.follow ? SweepMode::Follow : SweepMode::Restart;
+    sc.sweep.threads = a.threads;
+    const auto r = nds::bifurcation(src, sc);
+    if (!r.error.empty()) { std::fprintf(stderr, "nds_run: %s\n", r.error.c_str()); return 1; }
+    std::size_t samples = 0, errors = 0;
+    for (const auto& p : r.result.points) {
+        samples += p.samples.size();
+        if (!p.error.empty()) {
+            ++errors;
+            std::fprintf(stderr, "  %s = %g: %s\n", sc.param.c_str(), p.p, p.error.c_str());
+        }
+    }
+    std::printf("sweep %s: %zu values, %zu samples, %d thread(s) (%s), %zu errors, wall %.1f ms, model compiles %.2f ms total\n",
+                sc.param.c_str(), sc.values.size(), samples, r.result.threads_used, a.follow ? "follow" : "restart", errors,
+                r.wall_ms, r.compile_ms);
+    if (out.is_open()) {
+        out << sc.param;
+        for (const auto& n : names) out << ',' << n;
+        if (a.lyap1) out << ",lambda1";
+        out << '\n';
+        for (const auto& p : r.result.points)
+            for (const auto& x : p.samples) {
+                out << p.p;
+                for (double v : x) out << ',' << v;
+                if (a.lyap1) out << ',' << (p.has_lambda1 ? p.lambda1 : std::numeric_limits<double>::quiet_NaN());
+                out << '\n';
+            }
+    } else if (a.lyap1) {
+        for (const auto& p : r.result.points) std::printf("  %s = %.6g  lambda1 = % .5f\n", sc.param.c_str(), p.p, p.lambda1);
+    }
+    return errors == 0 ? 0 : 1;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -70,6 +262,12 @@ int main(int argc, char** argv) {
     std::map<std::string, double> params, inits;
     std::vector<double> eq_guess;
     bool want_eq = false;
+    // v0.4 chaos options
+    std::string lyap_mode, section_spec, maxima_var, minima_var, strobe_expr, sweep_spec;
+    double transient = -1.0, average = 1.0e4, tau = 1.0, t_max = 1.0e6;
+    std::size_t points = 1000;
+    bool lyap1 = false, follow = false, rtol_given = false, atol_given = false;
+    int threads = 0;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -101,8 +299,22 @@ int main(int argc, char** argv) {
         } else if (a == "--t0") cfg.t0 = num("--t0");
         else if (a == "--t1") { cfg.t1 = num("--t1"); t1_given = true; }
         else if (a == "--h") cfg.h = num("--h");
-        else if (a == "--rtol") cfg.rtol = num("--rtol");
-        else if (a == "--atol") cfg.atol = num("--atol");
+        else if (a == "--rtol") { cfg.rtol = num("--rtol"); rtol_given = true; }
+        else if (a == "--atol") { cfg.atol = num("--atol"); atol_given = true; }
+        else if (a == "--lyapunov") lyap_mode = val("--lyapunov");
+        else if (a == "--transient") transient = num("--transient");
+        else if (a == "--average") average = num("--average");
+        else if (a == "--tau") tau = num("--tau");
+        else if (a == "--section") section_spec = val("--section");
+        else if (a == "--maxima") maxima_var = val("--maxima");
+        else if (a == "--minima") minima_var = val("--minima");
+        else if (a == "--strobe") strobe_expr = val("--strobe");
+        else if (a == "--points") points = static_cast<std::size_t>(std::max(1.0, num("--points")));
+        else if (a == "--t-max") t_max = num("--t-max");
+        else if (a == "--sweep") sweep_spec = val("--sweep");
+        else if (a == "--lyap1") lyap1 = true;
+        else if (a == "--follow") follow = true;
+        else if (a == "--threads") threads = static_cast<int>(num("--threads"));
         else if (a == "--out") out_path = val("--out");
         else if (a == "--stride") stride = static_cast<std::size_t>(std::max(1.0, num("--stride")));
         else if (a == "--check") check_only = true;
@@ -180,6 +392,15 @@ int main(int argc, char** argv) {
         std::printf("type: %s  (stable %zu, centre %zu, unstable %zu)\n", std::string(nds::to_string(e.type)).c_str(),
                     e.n_stable, e.n_center, e.n_unstable);
         return e.converged ? 0 : 1;
+    }
+
+    // ---------------------------------------------------------------- chaos tools (v0.4)
+    if (!lyap_mode.empty() || !section_spec.empty() || !maxima_var.empty() || !minima_var.empty() || !strobe_expr.empty() ||
+        !sweep_spec.empty()) {
+        return run_chaos(model, src, names, x0, cfg, params, ChaosArgs{lyap_mode, section_spec, maxima_var, minima_var,
+                                                                      strobe_expr, sweep_spec, out_path, transient, average,
+                                                                      tau, t_max, points, lyap1, follow, threads,
+                                                                      rtol_given, atol_given});
     }
 
     std::ofstream out;

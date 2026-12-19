@@ -1,5 +1,6 @@
 build/
 out/
+out_*/
 .vscode/
 .vs/
 CMakeUserPresets.json
