@@ -49,7 +49,7 @@ You need CMake ≥ 3.20 and a C++20 compiler. Tests download Catch2 v3.7.1 throu
    .\build\msvc\Release\lorenz_and_vanderpol.exe out
    .\build\msvc\Release\duffing_chaos.exe out_v040 --quick   # v0.4 benchmark, reduced sizes; drop --quick for the full run
    .\build\msvc\Release\swing_up.exe out_v050                # v0.5 iLQR swing-up benchmark (about 1 s)
-   .\build\msvc\Release\mpc_swing_up.exe out_v060            # v0.6 MPC benchmark (about 20 s); --quick runs R1 to R3 only
+   .\build\msvc\Release\mpc_swing_up.exe out_v060            # v0.6 MPC benchmark (about 30 s); --quick runs R1 to R3 only
    ```
 
 ### Linux / macOS (GCC or Clang)
@@ -790,6 +790,8 @@ Every run ends upright and no run used the fallback. The heavier pendulum falls 
 **Tuning.** The planned starting weights (R = 0.01) failed: the first solve settled in a local minimum that leans on the motor instead of pumping. The pendulum weights were then chosen from a sweep on the **nominal** pendulum only and fixed before any perturbed run. Q = diag(1, 0.1) with R from 0.1 to 2 and a horizon of 5 or 6 s all swung up in that sweep. The double-pendulum and acrobot weights are first guesses, not tuned.
 
 **Timing.** Solve times are wall times of single runs on a cloud container (GCC 13.3, `-O3`). With one iteration per step the largest value in any run was 2.3 ms, against the 10 ms control step. The first solve, done before the motion starts, takes 4 ms (receding pendulum) to 136 ms (acrobot). This is not a hard real-time guarantee.
+
+**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run, 33 s) gives the same time to upright for all 57 runs, and the same end errors in the R1 tables to the digits shown. The remaining differences are in end errors of 2e-8 or less, and in the run that never gets up (warm start without the gains, +10 % mass: end error 4.59, GCC 4.72). With one iteration per step the largest solve time was also 2.3 ms; the median in the R2 runs was 0.28 to 0.50 ms.
 
 `python python/plot_v060.py out` draws the figures and animations.
 
