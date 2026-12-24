@@ -10,6 +10,7 @@
 /// the model's tape: with double for values, Dual<double> for the RK4 Jacobians and
 /// Dual<Dual<double>> for exact cost gradients and Hessians.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -72,7 +73,9 @@ template <std::size_t N, std::size_t M>
 struct RuntimeCost {
     const expr::Model* model;
     double h = 0.01;
-    double t_final = 0.0;
+    double t_final = 0.0;                        ///< time passed to `cost final`
+
+    void set_end_time(double t) { t_final = t; } ///< the MPC controller moves the horizon with this
 
     double running(std::size_t, double t, const State<N>& x, const Vec<double, M>& u) const {
         return h * model->eval_running_cost(t, x.data(), u.data());
@@ -107,6 +110,45 @@ struct RuntimeCost {
 };
 
 namespace detail {
+/// The box limits of the model's `control` statements.
+template <std::size_t M>
+opt::ControlLimits<M> model_limits(const expr::Model& m) {
+    opt::ControlLimits<M> lim;
+    for (std::size_t i = 0; i < M; ++i) { lim.lo[i] = m.control_lo()[i]; lim.hi[i] = m.control_hi()[i]; }
+    return lim;
+}
+
+/// Horizon and start state of a control problem on model `m`; T or dt = 0 means the model's own.
+struct OptProblem {
+    std::size_t steps = 0;
+    double h = 0.0;
+    std::vector<double> x0;
+    std::string error;                           ///< empty if the problem can be solved
+};
+inline OptProblem make_opt_problem(const expr::Model& m, double T, double dt, const std::vector<double>& x0) {
+    OptProblem p;
+    const std::size_t n = m.dim();
+    if (n == 0 || n > kMaxRuntimeDim) {
+        p.error = "the model has " + std::to_string(n) + " states; this build supports 1 to " + std::to_string(kMaxRuntimeDim);
+        return p;
+    }
+    if (m.num_controls() == 0) { p.error = "the model has no control: declare one with  control u in [lo, hi]"; return p; }
+    if (!m.has_running_cost() && !m.has_final_cost()) {
+        p.error = "the model has no cost: add  cost running = ...  and/or  cost final = ...";
+        return p;
+    }
+    if (!(T > 0.0)) T = m.horizon_T();
+    if (!(dt > 0.0)) dt = m.horizon_dt();
+    if (!(T > 0.0) || !(dt > 0.0) || dt > T) { p.error = "need 0 < dt <= T"; return p; }
+    const double steps = std::round(T / dt);
+    if (steps > 1e6) { p.error = "T / dt is above 10^6 steps"; return p; }
+    p.steps = static_cast<std::size_t>(std::max(1.0, steps));
+    p.h = T / static_cast<double>(p.steps);      // the steps land exactly on T
+    p.x0 = x0.empty() ? m.initial_state() : x0;
+    if (p.x0.size() != n) p.error = "initial state has the wrong length";
+    return p;
+}
+
 template <std::size_t N, std::size_t M>
 RuntimeOptResult optimize_nm(const expr::Model& m, const RuntimeOptConfig& c, const std::vector<double>& x0v,
                              std::size_t K, double h, const std::atomic<bool>* cancel,
@@ -116,9 +158,7 @@ RuntimeOptResult optimize_nm(const expr::Model& m, const RuntimeOptConfig& c, co
     r.controls = M;
     State<N> x0{};
     for (std::size_t i = 0; i < N; ++i) x0[i] = x0v[i];
-    opt::ControlLimits<M> lim;
-    if (c.use_limits)
-        for (std::size_t i = 0; i < M; ++i) { lim.lo[i] = m.control_lo()[i]; lim.hi[i] = m.control_hi()[i]; }
+    const auto lim = c.use_limits ? model_limits<M>(m) : opt::ControlLimits<M>{};
     std::vector<Vec<double, M>> u0(K);
     for (auto& u : u0) u.fill(0.0);
     if (c.init == RuntimeOptConfig::Init::Random) {
@@ -182,28 +222,12 @@ inline RuntimeOptResult optimize(const expr::Model& m, const RuntimeOptConfig& c
     const std::size_t n = m.dim(), nu = m.num_controls();
     r.dim = n;
     r.controls = nu;
-    if (n == 0 || n > kMaxRuntimeDim) {
-        r.error = "the model has " + std::to_string(n) + " states; this build supports 1 to " + std::to_string(kMaxRuntimeDim);
-        return r;
-    }
-    if (nu == 0) { r.error = "the model has no control: declare one with  control u in [lo, hi]"; return r; }
-    if (!m.has_running_cost() && !m.has_final_cost()) {
-        r.error = "the model has no cost: add  cost running = ...  and/or  cost final = ...";
-        return r;
-    }
-    const double T = c.T > 0.0 ? c.T : m.horizon_T();
-    const double dt = c.dt > 0.0 ? c.dt : m.horizon_dt();
-    if (!(T > 0.0) || !(dt > 0.0) || dt > T) { r.error = "need 0 < dt <= T"; return r; }
-    const double steps = std::round(T / dt);
-    if (steps > 1e6) { r.error = "T / dt is above 10^6 steps"; return r; }
-    const auto K = static_cast<std::size_t>(std::max(1.0, steps));
-    const double h = T / static_cast<double>(K);   // K steps land exactly on T
-    std::vector<double> x0 = c.x0.empty() ? m.initial_state() : c.x0;
-    if (x0.size() != n) { r.error = "initial state has the wrong length"; return r; }
+    const auto p = detail::make_opt_problem(m, c.T, c.dt, c.x0);
+    if (!p.error.empty()) { r.error = p.error; return r; }
     static constexpr auto table = detail::make_opt_table(std::make_index_sequence<kMaxRuntimeDim>{});
     const auto t_start = std::chrono::steady_clock::now();
     try {
-        r = table[n - 1][nu - 1](m, c, x0, K, h, cancel, progress);
+        r = table[n - 1][nu - 1](m, c, p.x0, p.steps, p.h, cancel, progress);
     } catch (const std::exception& e) {
         r.error = e.what();
     }

@@ -9,6 +9,8 @@
 //   --equilibrium        press "Find equilibrium" once at start
 //   --lyapunov | --section | --sweep   start that chaos tool with the preset's settings (v0.4)
 //   --optimise           run iLQR on the preset's control/cost/horizon (v0.5)
+//   --mpc                simulate the closed loop of the Optimise tab (v0.6);  --plant NAME=VALUE  plant parameter;
+//                        --cursor F  playback position 0..1 for --screenshot
 //   --sweep-n N          number of parameter values for --sweep;  --lyap1  also lambda_1 per value
 //   --rtol R --atol A    solver tolerances
 //   --param NAME=VALUE   parameter override (repeatable)
@@ -49,10 +51,10 @@ static bool save_ppm(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     std::string preset, shot;
-    bool run_now = false, eq_now = false, lyap_now = false, sec_now = false, sweep_now = false, lyap1 = false, opt_now = false;
+    bool run_now = false, eq_now = false, lyap_now = false, sec_now = false, sweep_now = false, lyap1 = false, opt_now = false, mpc_now = false;
     int sweep_n = 0;
-    double rtol = 0.0, atol = 0.0;
-    std::vector<std::pair<std::string, double>> params;
+    double rtol = 0.0, atol = 0.0, cursor = -1.0;
+    std::vector<std::pair<std::string, double>> params, plant;
     int tab = -1, win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -64,14 +66,16 @@ int main(int argc, char** argv) {
         else if (a == "--section") sec_now = true;
         else if (a == "--sweep") sweep_now = true;
         else if (a == "--optimise" || a == "--optimize") opt_now = true;
+        else if (a == "--mpc") mpc_now = true;
+        else if (a == "--cursor") cursor = std::atof(next().c_str());
         else if (a == "--sweep-n") sweep_n = std::atoi(next().c_str());
         else if (a == "--lyap1") lyap1 = true;
         else if (a == "--rtol") rtol = std::atof(next().c_str());
         else if (a == "--atol") atol = std::atof(next().c_str());
-        else if (a == "--param") {
+        else if (a == "--param" || a == "--plant") {
             const std::string kv = next();
             const auto eq = kv.find('=');
-            if (eq != std::string::npos) params.emplace_back(kv.substr(0, eq), std::atof(kv.c_str() + eq + 1));
+            if (eq != std::string::npos) (a == "--param" ? params : plant).emplace_back(kv.substr(0, eq), std::atof(kv.c_str() + eq + 1));
         }
         else if (a == "--tab") tab = std::atoi(next().c_str());
         else if (a == "--screenshot") shot = next();
@@ -130,6 +134,11 @@ int main(int argc, char** argv) {
         else if (sec_now) app.start_section();
         else if (sweep_now) app.start_sweep();
         else if (opt_now) app.start_optimise();
+        else if (mpc_now) {
+            for (const auto& [k, v] : plant) app.mpc_plant[k] = v;
+            app.start_mpc();
+            app.select_opt_view = 1;
+        }
         app.select_tab = tab;
         int frames_after_done = 0;
 
@@ -139,6 +148,7 @@ int main(int argc, char** argv) {
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
+            if (cursor >= 0.0 && !shot.empty() && !app.chaos_running()) app.mpc_cursor = static_cast<float>(cursor);
             studio::draw(app);
             ImGui::Render();
             int w = 0, h = 0;

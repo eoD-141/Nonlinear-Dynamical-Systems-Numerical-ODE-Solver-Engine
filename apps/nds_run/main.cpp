@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// nds_run: solve a model written in the NDS model language from the command line (v0.3; chaos tools v0.4).
+// nds_run: solve a model written in the NDS model language from the command line (v0.3; chaos tools v0.4,
+// trajectory optimisation v0.5, model-predictive control v0.6).
 //
 //   nds_run MODEL.ode [options]          or      nds_run --preset lorenz [options]
 //
@@ -33,6 +34,15 @@
 //       --no-limits             ignore the control limits;  --random-init SEED  random initial controls
 //       --iterations            print one line per iteration
 //   --out FILE.csv              t, states, controls (the last row repeats the last control)
+//
+// Model-predictive control (v0.6), for the same models; the planning horizon is the model's:
+//   --mpc                       simulate the closed loop from t0 to t1, re-planning at every control step
+//       --plant NAME=VALUE      parameter of the simulated plant only; the controller keeps its own (repeatable)
+//       --kick T:NAME=DELTA     add DELTA to a state of the plant at time T (repeatable)
+//       --mpc-iters N           iLQR iterations per re-solve (default 1);  --replan N  solve every N steps (default 1)
+//       --shrinking             fixed end time t0 + horizon instead of a moving horizon
+//       --horizon, --dt, --no-limits as above;  --max-iter N limits the first solve
+//   --out FILE.csv              t, states, controls, plan cost, iterations, solve time in ms, fallback flag
 
 #include <algorithm>
 #include <chrono>
@@ -49,6 +59,7 @@
 #include <vector>
 
 #include "nds/nds.hpp"
+#include "nds/runtime_mpc.hpp"
 #include "nds/runtime_opt.hpp"
 
 namespace {
@@ -64,6 +75,8 @@ int usage(const char* msg = nullptr) {
                  "                   [--points N] [--transient T] [--t-max T] [--sweep NAME=LO:HI:N [--lyap1] [--threads N] [--follow]]\n"
                  "       nds_run ... --ilqr [--horizon T] [--dt H] [--max-iter N] [--clamp] [--no-limits]\n"
                  "                   [--random-init SEED] [--iterations]\n"
+                 "       nds_run ... --mpc [--plant NAME=VALUE]... [--kick T:NAME=DELTA]... [--mpc-iters N] [--replan N]\n"
+                 "                   [--shrinking] [--horizon T] [--dt H] [--max-iter N] [--no-limits]\n"
                  "       nds_run --list-presets | --print-preset NAME\n"
                  "solvers:");
     for (const auto& s : nds::solver_table) std::fprintf(stderr, " %.*s", static_cast<int>(s.key.size()), s.key.data());
@@ -260,6 +273,71 @@ int run_chaos(const nds::expr::Model& model, const std::string& src, const std::
     }
     return errors == 0 ? 0 : 1;
 }
+
+struct KickArg {
+    double t = 0.0, delta = 0.0;
+    std::string state;
+};
+
+int run_mpc_mode(const nds::expr::Model& model, const std::string& src, std::map<std::string, double> params,
+                 const std::map<std::string, double>& plant_params, const std::vector<KickArg>& kicks,
+                 nds::RuntimeMpcConfig c, const std::string& out_path) {
+    const auto& names = model.state_names();
+    for (const auto& k : kicks) {
+        nds::RuntimeKick kick;
+        kick.t = k.t;
+        kick.dx.assign(names.size(), 0.0);
+        kick.dx[find_state(names, k.state)] = k.delta;
+        c.kicks.push_back(std::move(kick));
+    }
+    nds::expr::Model plant = model;
+    if (!plant_params.empty()) {
+        for (const auto& [n, v] : plant_params) params[n] = v;
+        try {
+            plant = nds::expr::Model::compile(src, params);
+        } catch (const nds::expr::CompileError& e) {
+            std::fprintf(stderr, "nds_run: the plant (--plant) has errors:\n%s\n", e.what());
+            return 1;
+        }
+    }
+    const auto r = nds::run_mpc(model, plant, c);
+    if (r.u.empty()) { std::fprintf(stderr, "nds_run: %s\n", r.error.c_str()); return 1; }
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+    std::printf("MPC (%s horizon, %zu steps of %g): first solve %s after %zu iterations, %.1f ms\n",
+                c.shrinking ? "shrinking" : "receding", r.horizon, r.h, r.first_stop_reason.c_str(),
+                r.steps.front().iterations, r.steps.front().solve_ms);
+    if (!r.first_converged) std::printf("  note: the first solve did not converge (see --max-iter)\n");
+    const auto ms = r.sorted_solve_ms();
+    std::printf("%zu control steps, %zu re-solves, %zu fallback(s)", K, ms.size(), r.fallbacks);
+    if (!ms.empty())
+        std::printf("; solve time median %.3f, 99%% %.3f, max %.3f ms", ms[ms.size() / 2],
+                    ms[std::min(ms.size() - 1, ms.size() * 99 / 100)], ms.back());
+    std::printf("\n");
+    if (model.has_running_cost()) std::printf("running cost along the motion %.10g\n", r.running_cost);
+    const std::size_t last = r.t.size() - 1;
+    std::printf("x(%g) =", r.t.back());
+    for (std::size_t i = 0; i < n; ++i) std::printf(" %s=%.12g", names[i].c_str(), r.x[last * n + i]);
+    std::printf("\n");
+    if (!r.error.empty()) std::fprintf(stderr, "nds_run: %s\n", r.error.c_str());
+    if (!out_path.empty()) {
+        std::ofstream out(out_path);
+        if (!out) { std::fprintf(stderr, "nds_run: cannot write %s\n", out_path.c_str()); return 1; }
+        out << std::setprecision(std::numeric_limits<double>::max_digits10);
+        out << 't';
+        for (const auto& nm : names) out << ',' << nm;
+        for (const auto& nm : model.control_names()) out << ',' << nm;
+        out << ",plan_cost,iterations,solve_ms,fallback\n";
+        for (std::size_t k = 0; k <= last; ++k) {
+            const std::size_t ku = std::min(k, K - 1);
+            out << r.t[k];
+            for (std::size_t i = 0; i < n; ++i) out << ',' << r.x[k * n + i];
+            for (std::size_t j = 0; j < m; ++j) out << ',' << r.u[ku * m + j];
+            const auto& s = r.steps[ku];
+            out << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0) << '\n';
+        }
+    }
+    return r.success ? 0 : 1;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -284,6 +362,11 @@ int main(int argc, char** argv) {
     double horizon = 0.0, ilqr_dt = 0.0;
     std::size_t max_iter = 1000;
     long random_seed = -1;
+    // v0.6 MPC options
+    bool want_mpc = false, mpc_only_option = false;
+    std::map<std::string, double> plant_params;
+    std::vector<KickArg> kicks;
+    nds::RuntimeMpcConfig mc;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -342,6 +425,26 @@ int main(int argc, char** argv) {
         else if (a == "--no-limits") ilqr_no_limits = true;
         else if (a == "--random-init") random_seed = static_cast<long>(num("--random-init"));
         else if (a == "--iterations") ilqr_print_iters = true;
+        else if (a == "--mpc") want_mpc = true;
+        else if (a == "--shrinking") mc.shrinking = mpc_only_option = true;
+        else if (a == "--mpc-iters") { mc.iters_per_step = static_cast<std::size_t>(std::max(1.0, num("--mpc-iters"))); mpc_only_option = true; }
+        else if (a == "--replan") { mc.replan_every = static_cast<std::size_t>(std::max(1.0, num("--replan"))); mpc_only_option = true; }
+        else if (a == "--plant") {
+            std::string name;
+            double v;
+            if (!split_assign(val("--plant"), name, v)) return usage("expected --plant NAME=VALUE");
+            plant_params[name] = v;
+            mpc_only_option = true;
+        } else if (a == "--kick") {
+            const std::string s = val("--kick");
+            const auto colon = s.find(':');
+            KickArg k;
+            if (colon == std::string::npos || !parse_double(s.substr(0, colon), k.t) ||
+                !split_assign(s.substr(colon + 1), k.state, k.delta))
+                return usage("expected --kick T:NAME=DELTA");
+            kicks.push_back(k);
+            mpc_only_option = true;
+        }
         else if (a == "--param" || a == "--init") {
             std::string name;
             double v;
@@ -359,6 +462,12 @@ int main(int argc, char** argv) {
         } else if (!a.empty() && a[0] == '-') return usage(("unknown option " + a).c_str());
         else model_path = a;
     }
+
+    if (mpc_only_option && !want_mpc) return usage("--plant, --kick, --mpc-iters, --replan and --shrinking need --mpc");
+    if (want_mpc && want_ilqr) return usage("give either --ilqr or --mpc");
+    if (want_mpc && (ilqr_clamp || random_seed >= 0 || ilqr_print_iters))
+        return usage("--clamp, --random-init and --iterations work with --ilqr only");
+    if (mc.shrinking && t1_given) return usage("--shrinking ends at t0 + horizon: use --horizon instead of --t1");
 
     std::string src;
     if (!preset_name.empty()) {
@@ -424,6 +533,18 @@ int main(int argc, char** argv) {
         std::printf("type: %s  (stable %zu, centre %zu, unstable %zu)\n", std::string(nds::to_string(e.type)).c_str(),
                     e.n_stable, e.n_center, e.n_unstable);
         return e.converged ? 0 : 1;
+    }
+
+    // ---------------------------------------------------------------- MPC (v0.6)
+    if (want_mpc) {
+        mc.T = horizon;
+        mc.dt = ilqr_dt;
+        mc.t0 = cfg.t0;
+        mc.t1 = cfg.t1;
+        mc.x0 = x0;
+        mc.first_iters = max_iter;
+        mc.use_limits = !ilqr_no_limits;
+        return run_mpc_mode(model, src, params, plant_params, kicks, mc, out_path);
     }
 
     // ---------------------------------------------------------------- iLQR (v0.5)

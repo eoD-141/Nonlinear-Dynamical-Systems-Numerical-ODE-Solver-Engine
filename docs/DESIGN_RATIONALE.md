@@ -593,11 +593,22 @@ If iLQR improves nothing, the warm start is applied. If no finite plan exists, t
 ### ADR-38: Plant separate from model
 The plant is a different object, integrated with DP45, so parameter errors and the RK4 error of the model are both in the loop. Exact state measurement and zero computation delay are assumed.
 
+### ADR-39: MPC for typed-in models (part 2)
+`runtime_mpc.hpp` compiles the model twice: once for the controller and once, with the `--plant` values, for the plant. The planning horizon, step and costs come from the `horizon` and `cost` statements, so the language did not change. `cost final` may use `t`, and in receding mode the end of the horizon moves, so the controller calls `set_end_time` on a cost that has it before every solve. The first control of a plan is limited by the controller's model; the plant then clips it to its own limits, because a weaker real motor saturates whatever the controller believes.
+
+There is no automatic Riccati terminal cost: finding the target equilibrium from an arbitrary cost expression would need extra syntax. The preset has the numbers written in, and a test compares them with `local_lqr`.
+
+The controller reuses the 48 `ilqr<N, M>` instantiations of ADR-30. The controller and the plant simulation around them still took `apps/nds_run/main.cpp` from 135 s to 165 s to compile, and its object file from 5.8 MB to 7.9 MB (GCC 13.3, `-O3`, one run each on this container, so not comparable with the 108 s of ADR-30).
+
+### ADR-40: Studio simulates, then plays back
+The whole closed loop is computed on the worker thread and then replayed. Running it against the clock would mix solver speed, frame rate and control rate in one picture and give results that change from run to run. Up to 200 plans are stored per run, to show what the controller intended at the cursor; storing all of them would need 2000 × 501 states for the preset.
+
 ### Deviations from the plan
 - R changed from 0.01 to 0.5 and the horizon is 5 s, after a sweep on the nominal plant (the plan's starting weights got stuck).
 - An 8 s fixed-end-time case was added, because the +10 % case looks unsolvable in 6 s.
 - Runs last 20 s instead of 12 s and kicks come at 15 s instead of 9 s, because the heavier pendulum is upright only from 11 s.
 - Two runs with parts of the controller switched off were added.
+- The closed loop is a second view inside the Optimise tab, not a section below the plan, because both need the space for their plots.
 
 ---
 

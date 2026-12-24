@@ -3,7 +3,8 @@
 // (no window, no GPU). For every example model it runs the suggested solver, draws frames on
 // every plot tab while the solve runs, and checks the run finished without errors. Also
 // exercises the stability tab, CSV export and model save/load, and (v0.4) the Lyapunov,
-// Poincare and bifurcation tabs including cancel and click-through, and (v0.5) the Optimise tab.
+// Poincare and bifurcation tabs including cancel and click-through, (v0.5) the Optimise tab, and (v0.6)
+// its closed-loop MPC view.
 
 #include <algorithm>
 #include <cmath>
@@ -201,6 +202,42 @@ int main() {
         app.select_tab = 7;
         frame(app);
         frame(app);
+
+        // ---- closed loop (v0.6): plant differs from the model, kick, playback, export, bad plant, cancel
+        app.load_preset(*nds::expr::find_preset("pendulum_mpc"));
+        CHECK(app.select_opt_view == 1);
+        CHECK(app.mpc_t1 == 20.0);
+        app.mpc_plant["m"] = 1.02;
+        app.mpc_kick = true;
+        app.mpc_kick_t = 8.0;
+        app.mpc_t1 = 10.0;
+        CHECK(app.start_mpc());
+        wait_chaos(7);
+        CHECK(app.mpc_res && app.mpc_res->error.empty() && app.mpc_res->success);
+        CHECK(app.mpc_res && app.mpc_res->u.size() == 1000 && !app.mpc_res->plans.empty());
+        if (app.mpc_res) {
+            const auto& r = *app.mpc_res;
+            const double th = r.x[r.x.size() - 2], w = r.x.back();
+            CHECK(std::abs(th - 3.14159265358979) < 0.05 && std::abs(w) < 0.1);
+            std::printf("mpc pendulum_mpc: theta(T) %.4f  %s\n", th, app.chaos_message.c_str());
+        }
+        for (int k = 0; k < 4; ++k) { app.mpc_play = true; app.select_tab = 7; frame(app); }
+        CHECK(app.export_mpc_csv((std::filesystem::temp_directory_path() / "nds_mpc_test.csv").string()));
+        app.mpc_plant["umax"] = -1.0;   // limits the wrong way round
+        CHECK(app.start_mpc());
+        wait_chaos(7);
+        CHECK(app.mpc_res && !app.mpc_res->error.empty());
+        app.mpc_plant.erase("umax");
+        app.mpc_kick = false;
+        app.mpc_t1 = 5000.0;
+        CHECK(app.start_mpc());
+        frame(app);
+        app.cancel_chaos();
+        wait_chaos(7);
+        CHECK(app.mpc_res && app.mpc_res->cancelled);
+        app.load_preset(*nds::expr::find_preset("lorenz"));
+        CHECK(app.mpc_plant.empty());
+        CHECK(!app.start_mpc());
 
         // files
         const auto dir = std::filesystem::temp_directory_path();

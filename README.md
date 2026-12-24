@@ -16,14 +16,15 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
 | `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing; torque-driven pendulum, double pendulum and acrobot | v0.1.0 / v0.2.0 / v0.4.0 / v0.5.0 |
-| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 11 example models; `control`, `cost` and `horizon` statements (v0.5) | v0.3.0 / v0.4.0 / v0.5.0 |
+| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 12 example models; `control`, `cost` and `horizon` statements (v0.5) | v0.3.0 / v0.4.0 / v0.5.0 / v0.6.0 |
 | `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
-| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot); `--ilqr` and the Optimise tab (v0.5) | v0.3.0 / v0.5.0 |
+| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot); `--ilqr` and the Optimise tab (v0.5), `--mpc` and the closed-loop view (v0.6) | v0.3.0 / v0.5.0 / v0.6.0 |
 | `chaos/lyapunov.hpp`: Lyapunov spectrum (discrete QR, Gram–Schmidt twice), batch-means standard error, Kaplan–Yorke dimension | v0.4.0 |
 | `chaos/poincare.hpp`: Poincaré sections (plane, maxima, minima, stroboscopic) with Hénon's crossing step | v0.4.0 |
 | `chaos/bifurcation.hpp`: OpenMP parameter sweeps, deterministic for any thread count | v0.4.0 |
 | `runtime_chaos.hpp`: the three tools on typed-in models, with progress and cancel | v0.4.0 |
 | `runtime_opt.hpp`: iLQR on typed-in models with 1 to 12 states and 1 to 4 controls, with progress and cancel (include it explicitly; `nds.hpp` does not) | v0.5.0 |
+| `runtime_mpc.hpp`: closed-loop MPC on typed-in models, with a separate plant model, kicks, progress and cancel (include it explicitly) | v0.6.0 |
 | `opt/ilqr.hpp`: iLQR with regularisation, line search, box-limited controls and feedback gains; closed-loop tracking | v0.5.0 |
 | `opt/box_qp.hpp`: box-constrained QP by projected Newton | v0.5.0 |
 | `opt/mpc.hpp`: model-predictive control with iLQR, receding or shrinking horizon | v0.6.0 |
@@ -219,11 +220,11 @@ In your own control loop, call `mpc.step(t, x)` once per step with the measured 
 
 ---
 
-## NDS Studio (v0.3, chaos tabs v0.4, Optimise tab v0.5)
+## NDS Studio (v0.3, chaos tabs v0.4, Optimise tab v0.5, closed loop v0.6)
 
 ![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
 
-Type a model in the left-hand editor, or pick one of the 11 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler, since v0.4 the Duffing period-doubling set and Hénon–Heiles, and since v0.5 two swing-up problems). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The first four right-hand tabs show (the three chaos tabs and the Optimise tab are described below):
+Type a model in the left-hand editor, or pick one of the 12 examples (Lorenz, stiff Van der Pol, double pendulum, Kepler, pendulum, forced Duffing, Rössler, since v0.4 the Duffing period-doubling set and Hénon–Heiles, since v0.5 two swing-up problems, and since v0.6 a pendulum set up for MPC). The model is recompiled on every edit, and errors show the line and column. Then set parameters and initial values, pick a solver and press **Run**. The integration runs on a worker thread, so the window stays responsive and **Cancel** stops it. The first four right-hand tabs show (the three chaos tabs and the Optimise tab are described below):
 - **Time series** of every state;
 - **Phase portrait** of any two states;
 - **Step size** h(t) on a log scale, which shows how the adaptive solvers react to stiffness;
@@ -238,7 +239,7 @@ cmake --preset msvc-studio
 cmake --build --preset msvc-studio
 .\build\msvc-studio\Release\nds_studio.exe
 ```
-On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--param NAME=VALUE`, `--rtol`, `--atol`, `--run`, `--tab 0..7`, `--equilibrium`, `--lyapunov`, `--lyap1`, `--section`, `--sweep`, `--sweep-n N`, `--optimise`, `--size WxH`, `--screenshot FILE.ppm`.
+On Linux / macOS, use the `gcc-studio` preset and run `./build/gcc-studio/nds_studio`. Options: `--preset NAME`, `--param NAME=VALUE`, `--rtol`, `--atol`, `--run`, `--tab 0..7`, `--equilibrium`, `--lyapunov`, `--lyap1`, `--section`, `--sweep`, `--sweep-n N`, `--optimise`, `--mpc`, `--plant NAME=VALUE`, `--cursor F`, `--size WxH`, `--screenshot FILE.ppm`.
 
 ### Chaos tabs (v0.4)
 
@@ -265,6 +266,16 @@ The screenshot is the torque-limited pendulum (|u| ≤ 2 N·m, T = 6 s): 67 iter
 
 The other tabs simulate the model with every control set to 0.
 
+### Closed loop: the MPC view of the Optimise tab (v0.6)
+
+![NDS Studio: closed-loop MPC of a pendulum 10 % heavier than the model](docs/images/studio-pendulum-mpc.png)
+
+The Optimise tab has two views, **Plan (iLQR)** and **Closed loop (MPC)**. The second one simulates a controller that re-optimises at every step dt. Pick `pendulum_mpc` and press **Simulate**. You can set the horizon, the simulated time, the iterations per solve, the steps between solves, and a moving or a shrinking horizon. **Plant differs in** gives the simulated plant other parameter values than the controller believes, and **kick the plant** changes one state at a chosen time.
+
+The plots show the motion with the plan that was in force at the cursor (grey), the phase portrait, the controls, and the solve time of every step against the control step. **play** moves the cursor, and **Export CSV** writes the motion with the controller's statistics. The simulation runs first and is played back afterwards: it is not a live controller, and computing time is not simulated.
+
+A moving horizon needs a running cost on the states (see the [MPC section](#model-predictive-control-v06-1)). The two swing-up examples have none, so use them with a shrinking horizon. The library adds no terminal cost to typed-in models: `pendulum_mpc` has the Riccati solution for its default parameters written into `cost final`, and it does not follow if you change them.
+
 ### The model language
 ```
 # Lorenz (1963)
@@ -279,10 +290,10 @@ init x = 1, y = 1, z = 1         # a state without init starts at 0 (with a warn
 - Operators `+ - * / ^` (with `^` right-associative, and `-x^2` = `-(x^2)`), parentheses, numbers like `1.5e-3`, the time `t` and the constant `pi`.
 - Functions: `sin cos tan asin acos atan atan2 sinh cosh tanh exp log sqrt abs sign min max pow`.
 - Comments start with `#` or `//`. A `;` separates statements on one line.
-- Optimal control (v0.5), used only by the Optimise tab and `nds_run --ilqr`:
+- Optimal control (v0.5), used only by the Optimise tab, `nds_run --ilqr` and `nds_run --mpc`:
   - `control u in [lo, hi], v` declares controls (at most 4), usable in equations, `let`s and the running cost. The limits are expressions of the parameters; a control without `in [..]` is unlimited.
   - `cost running = expr` is ℓ(t, x, u), integrated over the horizon (multiplied by dt at each step); `cost final = expr` is φ(x(T)) and may not use a control. Each may be given once; at least one is needed.
-  - `horizon T = 6, dt = 0.01` sets the default horizon (without it: T = 5, dt = 0.01).
+  - `horizon T = 6, dt = 0.01` sets the default horizon (without it: T = 5, dt = 0.01). For MPC it is the planning horizon and the control step. If the horizon moves, `t` in `cost final` is the current end of the horizon.
   - Costs can use `let` helpers. Their first and second derivatives come from the same tape evaluated with `Dual<Dual<double>>`.
 
 The source is parsed by a Pratt parser into a syntax tree. That tree is constant-folded and compiled into a flat stack-machine tape. The same tape is evaluated with `double` for f(t, x) and with `Dual<double>` for the exact Jacobian, so the implicit solvers and the stability analysis need no finite differences. Models with up to 12 states are dispatched at run time to the compile-time-sized solvers, and for iLQR to one of 12 × 4 compiled (states, controls) instantiations.
@@ -306,8 +317,16 @@ nds_run --preset duffing_pd --strobe "2*pi/w" --transient 4488 --points 64 \
 nds_run --preset pendulum_swingup --ilqr --out swing.csv          # CSV: t, states, controls
 nds_run --preset pendulum_swingup --ilqr --horizon 4 --iterations # override T; print every iteration
 nds_run --preset double_pendulum_swingup --ilqr --clamp           # naive clamping instead of the box QP
+# v0.6 model-predictive control (the horizon in the model is the planning horizon)
+nds_run --preset pendulum_mpc --mpc --out mpc.csv                 # model and plant agree
+nds_run --preset pendulum_mpc --mpc --plant m=1.1 --t1 30 --kick 15:w=0.3   # heavier plant, kicked at t = 15
+nds_run --preset double_pendulum_swingup --mpc --shrinking --plant m2=1.1   # fixed end time
 ```
 Other iLQR flags: `--dt H`, `--max-iter N` (default 1000), `--no-limits`, `--random-init SEED` (initial controls uniform within the limits). `--check` also lists the controls, costs and horizon.
+
+MPC flags: `--plant NAME=VALUE` and `--kick T:STATE=DELTA` (both repeatable), `--mpc-iters N` (iLQR iterations per solve, default 1), `--replan N` (steps between solves, default 1) and `--shrinking`; `--horizon`, `--dt`, `--no-limits` and `--max-iter` (first solve) work as for `--ilqr`. The run ends at `--t1` (20 s for `pendulum_mpc`), or at the end of the horizon with `--shrinking`. If the plant's own control limits differ, its actuators saturate at those. The CSV has the plan cost, iterations, solve time and a fallback flag for every step.
+
+With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves are slower: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
 
 Typed-in models are slower than compiled ones because every f, cost and Jacobian evaluation interprets the tape. With GCC 13.3 on this container (3 runs each of `nds_run --ilqr`, against `swing_up`): the pendulum (P2) takes 58–75 ms against 12.7 ms compiled, and the double pendulum (D1) 1.88–1.90 s against 230 ms. Iterations and costs are the same (67 and 8.70265e-05; 341 and 0.0143748).
 Other run flags: `--init NAME=VALUE` overrides an initial value, and `--stride K` writes only every K-th row to the CSV.
@@ -547,6 +566,12 @@ Model-predictive control checks (v0.6), in `test_dare.cpp` and `test_mpc.cpp`:
 - **Warm start and schedule.** The warm start never costs more than the plain shifted controls, and a solve never costs more than its warm start. Two one-iteration solves that carry μ over end at the same μ as one two-iteration solve.
 - **Fallback.** A NaN or infinite state gives a finite control inside the limits, is flagged, and the next step recovers with a cold start.
 - **Swing-ups.** The nominal pendulum is upright by 9 s and recovers from a 0.3 rad/s kick, with identical results in two runs. The 10 % heavier one is upright by 14 s. No control exceeds its limit.
+
+Closed-loop checks on typed-in models (v0.6), in `test_runtime_mpc.cpp`:
+- **Preset.** The running cost of `pendulum_mpc` equals the benchmark's to 1e-12 (relative) and its final cost equals the computed Riccati terminal cost to 1e-5 (it is written with 6 digits).
+- **Closed loop.** It swings up, takes a 0.3 rad/s kick at 9 s and is upright again within 0.5 s, with no fallback and no control beyond its limit. With 10 % more mass in the plant only, it is upright by 14 s.
+- **Moving horizon.** With a `cost final` that depends on `t`, the closed loop follows a target that moves with the end of the horizon.
+- **Settings.** A shrinking horizon ends at T, solves happen exactly every N steps, two runs are identical, a plant with a lower limit saturates at its own, invalid settings give an error, and cancelling keeps the steps done so far.
 
 Model-language optimisation checks (v0.5), in `test_runtime_opt.cpp`:
 - **Parsing.** `control`, `cost` and `horizon` statements, defaults without a horizon, evaluation with and without controls, and 13 error cases: lower limit not below upper, a limit that depends on a state, a control in the final cost (directly or through a `let`), a cost given twice, a cost that is neither `running` nor `final`, an unknown horizon key, dt > T, T ≤ 0, a duplicate or state-clashing control name, more than 4 controls, and `cost` used as a parameter name.
