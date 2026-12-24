@@ -4,7 +4,7 @@ This document explains why the engine is built the way it is. Sections 1–4 cov
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
-**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at commit `06532b7` (v0.1.0). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
+**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at v0.1.0 (PR #1). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
 
 ---
 
@@ -311,7 +311,7 @@ The cost of this choice: $N$ must be a compile-time constant, each new $N$ insta
 
 ## 4. Edge cases and verification
 
-All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`). Result at `06532b7`: *All tests passed (83 assertions in 12 test cases)*.
+All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`). Result at v0.1.0 (PR #1): *All tests passed (83 assertions in 12 test cases)*.
 
 ### 4.1 Stiffness instability (explicit solver blow-up or crawl)
 
