@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NonlinearDynamicsEngine VERSION 0.6.0 LANGUAGES CXX)
+project(NonlinearDynamicsEngine VERSION 0.7.0 LANGUAGES CXX)
 
 option(NDS_BUILD_TESTS    "Build unit tests (fetches Catch2 v3)" ON)
 option(NDS_BUILD_EXAMPLES "Build example/benchmark executables"  ON)
@@ -57,6 +57,10 @@ if(NDS_BUILD_EXAMPLES)
   add_executable(mpc_swing_up examples/mpc_swing_up.cpp)
   target_link_libraries(mpc_swing_up PRIVATE nds::nds)
   nds_set_project_options(mpc_swing_up)
+
+  add_executable(mpc_adaptive examples/mpc_adaptive.cpp)
+  target_link_libraries(mpc_adaptive PRIVATE nds::nds)
+  nds_set_project_options(mpc_adaptive)
 endif()
 
 # ---- tests ---------------------------------------------------------------
@@ -87,6 +91,7 @@ if(NDS_BUILD_TESTS)
     tests/test_ilqr.cpp
     tests/test_dare.cpp
     tests/test_mpc.cpp
+    tests/test_estimator.cpp
     tests/test_runtime_opt.cpp
     tests/test_runtime_mpc.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)

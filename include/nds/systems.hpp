@@ -234,6 +234,20 @@ struct ControlledPendulum {
     }
 };
 
+/// ControlledPendulum with parameters p = (mass, torque bias d) as an argument, for online
+/// estimation (v0.7): theta'' = -(g/l) sin theta + (u + d - mu theta') / (m l^2).
+/// The mass shows only while u + d - mu theta' is not zero, because it cancels out of gravity.
+struct PendulumMassBias {
+    double l = 1.0, g = 9.8, mu = 0.01;
+
+    template <class T>
+    void operator()(double, const Vec<T, 2>& x, const Vec<T, 1>& u, const Vec<T, 2>& p, Vec<T, 2>& dx) const {
+        using std::sin;
+        dx[0] = x[1];
+        dx[1] = -(g / l) * sin(x[0]) + (u[0] + p[1] - mu * x[1]) / (p[0] * (l * l));
+    }
+};
+
 namespace detail {
 /// Double pendulum in Lagrangian form (as DoublePendulumLagrangian) with generalised
 /// forces Q1, Q2 on the absolute angles. A shoulder torque tau1 (ground -> link 1) and an
@@ -241,15 +255,17 @@ namespace detail {
 /// so Q1 = tau1 - tau2 and Q2 = tau2. The Euler-Lagrange equations are the ones of
 /// DoublePendulumLagrangian with the first divided by l1 and the second by m2 l2, so the
 /// forces enter as Q1 / l1 and Q2 / (m2 l2).
-template <class T>
-void double_pendulum_forced(double m1, double m2, double l1, double l2, double g, const Vec<T, 4>& x,
+/// m2 may be a plain number or, for its estimation, a T.
+template <class T, class Mass>
+void double_pendulum_forced(double m1, const Mass& m2, double l1, double l2, double g, const Vec<T, 4>& x,
                             const T& Q1, const T& Q2, Vec<T, 4>& dx) {
     using std::cos; using std::sin;
     const T d = x[0] - x[1];
     const T cd = cos(d), sd = sin(d);
     const T& w1 = x[2];
     const T& w2 = x[3];
-    const double A11 = (m1 + m2) * l1, A22 = l2;
+    const Mass A11 = (m1 + m2) * l1;
+    const double A22 = l2;
     const T A12 = m2 * l2 * cd, A21 = l1 * cd;
     const T r1 = -m2 * l2 * w2 * w2 * sd - (m1 + m2) * g * sin(x[0]) + Q1 / l1;
     const T r2 = l1 * w1 * w1 * sd - g * sin(x[1]) + Q2 / (m2 * l2);
@@ -273,6 +289,16 @@ struct ControlledDoublePendulum {
     }
     double energy(const State<4>& x) const {
         return DoublePendulumLagrangian{m1, m2, l1, l2, g}.energy(x);
+    }
+};
+
+/// ControlledDoublePendulum with the second mass as parameter p[0], for online estimation (v0.7).
+struct DoublePendulumMass2 {
+    double m1 = 1.0, l1 = 1.0, l2 = 1.0, g = 9.81;
+
+    template <class T>
+    void operator()(double, const Vec<T, 4>& x, const Vec<T, 2>& u, const Vec<T, 1>& p, Vec<T, 4>& dx) const {
+        detail::double_pendulum_forced(m1, p[0], l1, l2, g, x, T(u[0] - u[1]), u[1], dx);
     }
 };
 

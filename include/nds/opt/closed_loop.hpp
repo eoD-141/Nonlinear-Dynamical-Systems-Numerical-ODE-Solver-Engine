@@ -8,10 +8,14 @@
 /// parameters than the controller's model, and it can be kicked (a sudden change of state).
 /// It is integrated by DP45 at tight tolerances by default, so the controller's RK4 model is not
 /// assumed to be exact. Computation time is treated as zero.
+///
+/// NoisySensor (v0.7) adds reproducible measurement noise; call it on the state inside the controller.
 
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <random>
 #include <vector>
 
 #include "../integrators.hpp"
@@ -26,6 +30,32 @@ template <std::size_t N>
 struct Kick {
     double t = 0.0;
     State<N> dx{};
+};
+
+/// Independent Gaussian noise on every state, from a seed. The C++ standard leaves the algorithm of
+/// std::normal_distribution to the implementation ([rand.dist]), so the Box-Muller transform is
+/// written out here: the same seed gives the same noise with every compiler, up to rounding in
+/// the maths library.
+template <std::size_t N>
+class NoisySensor {
+public:
+    explicit NoisySensor(const State<N>& sd, std::uint64_t seed = 1) : sd_(sd), rng_(seed) {}
+
+    State<N> operator()(const State<N>& x) {
+        State<N> y;
+        for (std::size_t i = 0; i < N; ++i) y[i] = x[i] + sd_[i] * normal();
+        return y;
+    }
+
+private:
+    double uniform() { return (static_cast<double>(rng_() >> 11) + 0.5) * 0x1.0p-53; }   // in (0, 1)
+    double normal() {
+        const double r = std::sqrt(-2.0 * std::log(uniform()));
+        return r * std::cos(6.283185307179586 * uniform());
+    }
+
+    State<N> sd_;
+    std::mt19937_64 rng_;
 };
 
 enum class PlantMethod {

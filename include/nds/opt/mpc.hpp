@@ -112,6 +112,15 @@ public:
         return u;
     }
 
+    /// Plan with another model, cost and local LQR law from the next solve on (v0.7), for example
+    /// after a parameter estimate has changed. The old plan stays and is the next warm start.
+    void set_problem(F f, Cost cost, std::optional<LocalLqr<N, M>> lqr = std::nullopt) {
+        f_ = std::move(f);
+        cost_ = std::move(cost);
+        lqr_ = std::move(lqr);
+        if (lqr_ && !lqr_->valid) lqr_.reset();
+    }
+
     const MpcStepInfo& last() const { return info_; }       ///< about the latest reset() or step()
     const IlqrResult<N, M>& plan() const { return plan_; }  ///< latest plan (x, u, K)
     std::size_t fallbacks() const { return fallbacks_; }    ///< fallback steps since reset()
