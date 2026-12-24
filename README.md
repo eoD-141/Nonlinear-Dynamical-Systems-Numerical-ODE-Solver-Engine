@@ -328,6 +328,8 @@ MPC flags: `--plant NAME=VALUE` and `--kick T:STATE=DELTA` (both repeatable), `-
 
 With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves are slower: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
 
+MSVC 19.44 on an i7-12700H gives the same times to upright with the heavier plant (11.10 s) and after the kick (0.15 s). Solve times there: median 1.6 to 1.7 ms and at most 4.8 ms in three runs with 10 % more mass, and a median of 5.3 ms, 99th percentile of 17.8 ms and maximum of 23.5 ms for the double pendulum.
+
 Typed-in models are slower than compiled ones because every f, cost and Jacobian evaluation interprets the tape. With GCC 13.3 on this container (3 runs each of `nds_run --ilqr`, against `swing_up`): the pendulum (P2) takes 58–75 ms against 12.7 ms compiled, and the double pendulum (D1) 1.88–1.90 s against 230 ms. Iterations and costs are the same (67 and 8.70265e-05; 341 and 0.0143748).
 Other run flags: `--init NAME=VALUE` overrides an initial value, and `--stride K` writes only every K-th row to the CSV.
 
