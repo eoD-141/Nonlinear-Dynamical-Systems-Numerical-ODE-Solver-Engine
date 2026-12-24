@@ -87,6 +87,8 @@ struct IlqrOptions {
     double tol_rel = 1e-8;           ///< stop when an accepted step lowers J by less than tol_rel * |J|
     double tol_k = 1e-8;             ///< stop when max_k ||k_k||_inf < tol_k (with mu == 0)
     double mu_init = 0.0;            ///< initial regularisation (0 = plain Gauss-Newton)
+    double delta_init = 1.0;         ///< initial factor Delta of the mu schedule (v0.6: with mu_init, continues
+                                     ///< the schedule of an earlier solve; see IlqrResult::mu_final)
     double mu_min = 1e-6;
     double mu_max = 1e10;
     double delta0 = 2.0;
@@ -113,6 +115,9 @@ struct IlqrResult {
     std::size_t dual_sweeps = 0;           ///< RK4 Dual sweeps (N + M per linearisation step)
     std::string stop_reason;
     bool success = false;
+    double mu_final = 0.0;                 ///< regularisation the next iteration would have used (v0.6)
+    double delta_final = 1.0;              ///< the schedule's factor Delta at that point (v0.6)
+    bool gains_valid = false;              ///< K comes from a completed backward pass (v0.6)
     double h = 0.0, t0 = 0.0;
     ZohMethod discretization = ZohMethod::RK4;
 };
@@ -192,6 +197,8 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
     res.h = h;
     res.t0 = t0;
     res.discretization = opt.discretization;
+    res.mu_final = opt.mu_init;
+    res.delta_final = opt.delta_init;
     const std::size_t K = u_init.size();
     const bool limited = limits.active();
     const bool use_qp = limited && opt.limit_method == LimitMethod::BoxQP;
@@ -220,7 +227,7 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
         for (auto& row : m) row.fill(0.0);
     TerminalDerivs<N> td;
 
-    double mu = opt.mu_init, delta = 1.0;
+    double mu = opt.mu_init, delta = opt.delta_init;
     auto increase_mu = [&] {
         delta = std::max(opt.delta0, delta * opt.delta0);
         mu = std::max(opt.mu_min, mu * delta);
@@ -341,6 +348,7 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             if (mu > opt.mu_max) break;
         }
         log.mu = mu;
+        res.gains_valid = backward_ok;
         if (!backward_ok) {
             res.stop_reason = "mu > mu_max (backward pass)";
             log.cost = J;
@@ -430,6 +438,8 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
     res.u = std::move(u);
     res.K = std::move(Kfb);
     res.cost = J;
+    res.mu_final = mu;
+    res.delta_final = delta;
     return res;
 }
 

@@ -1,10 +1,10 @@
-# Design Rationale — NDS Engine v0.1.0 to v0.4.0
+# Design Rationale — NDS Engine v0.1.0 to v0.6.0
 
-This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps). Sections 5–7 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps); section 8 the v0.5.0 trajectory optimisation; and section 9 the v0.6.0 model-predictive control. Sections 5–9 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
-**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at commit `06532b7` (v0.1.0). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
+**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at v0.1.0 (PR #1). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
 
 ---
 
@@ -311,7 +311,7 @@ The cost of this choice: $N$ must be a compile-time constant, each new $N$ insta
 
 ## 4. Edge cases and verification
 
-All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`). Result at `06532b7`: *All tests passed (83 assertions in 12 test cases)*.
+All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`). Result at v0.1.0 (PR #1): *All tests passed (83 assertions in 12 test cases)*.
 
 ### 4.1 Stiffness instability (explicit solver blow-up or crawl)
 
@@ -568,6 +568,39 @@ Typed-in models are interpreted, so the run-time path is slower than the compile
 
 ---
 
+## 9. v0.6.0 additions: model-predictive control
+
+The plan, with sources and the decisions MP1–MP11, is `plans/v0.6.0-plan.md`. Measured values are from `mpc_swing_up` (GCC 13.3, `-O3`); the README has the full tables.
+
+### ADR-32: Two horizon modes, and a different cost for the receding one
+The v0.5 cost has no running state cost. With a horizon that moves forward every step, nothing in it rewards arriving sooner, and the usual stability conditions exclude it: they ask for ℓ(x, u) ≥ α₁(|x|) (Rawlings, Mayne & Diehl 2022, Assumption 2.14(b)). So `Shrinking` keeps the P2 cost and a fixed end time, for a like-for-like comparison with v0.5, and `Receding` is used with a running state cost and the Riccati terminal cost.
+
+### ADR-33: Warm start with the feedback gains
+The plan is unstable open loop near upright (errors grow by a factor of about 23 per second), so the shifted plan is rolled out with its gains, and compared with the plain shift. This turned out to be essential: without it the 10 % heavier pendulum never got up in 20 s, with it it did in 11.1 s. For the nominal plant both work.
+
+### ADR-34: One iteration per step
+Tassa et al. (2012, §I) report that a warm-started solve often converges in one step. On these problems 1, 2 and 5 iterations gave the same nominal result, and with a wrong mass more iterations did not help. The default is therefore 1.
+
+### ADR-35: Carrying the regularisation over
+With one iteration per solve, a rejected step raises μ and would then be forgotten. `IlqrResult` now returns μ and Δ, and `IlqrOptions::delta_init` accepts Δ. The defaults leave v0.5 unchanged: the `swing_up` output is the same apart from wall times. A step rejected only because the plan is already optimal to rounding (max‖k‖ < 1e-6) resets μ, or it would climb to μ_max while the pendulum stands still. In the benchmark runs that compare the two, switching the carry-over off changed nothing, so it is a safeguard and not a measured improvement.
+
+### ADR-36: Riccati equation by plain iteration
+`dare.hpp` repeats the backward Riccati iteration. It converges linearly, in 528 to 771 iterations here, once per controller. Doubling algorithms or the Schur method are faster but need more linear algebra than the library has.
+
+### ADR-37: What the controller does when a solve fails
+If iLQR improves nothing, the warm start is applied. If no finite plan exists, the clamped LQR law (or zero) is applied, the step is flagged and the next step starts cold. No benchmark run needed this; the tests force it.
+
+### ADR-38: Plant separate from model
+The plant is a different object, integrated with DP45, so parameter errors and the RK4 error of the model are both in the loop. Exact state measurement and zero computation delay are assumed.
+
+### Deviations from the plan
+- R changed from 0.01 to 0.5 and the horizon is 5 s, after a sweep on the nominal plant (the plan's starting weights got stuck).
+- An 8 s fixed-end-time case was added, because the +10 % case looks unsolvable in 6 s.
+- Runs last 20 s instead of 12 s and kicks come at 15 s instead of 9 s, because the heavier pendulum is upright only from 11 s.
+- Two runs with parts of the controller switched off were added.
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -609,3 +642,7 @@ Added for v0.5 (checked online for the v0.5 plan; see `plans/v0.5.0-plan.md` for
 - Y. Tassa, T. Erez, E. Todorov, *Proc. IEEE/RSJ IROS 2012*, 4906–4913.
 - Y. Tassa, N. Mansard, E. Todorov, *Proc. IEEE ICRA 2014*, 1168–1175. doi:10.1109/ICRA.2014.6907001
 - E. Todorov, W. Li, *Proc. American Control Conference 2005*, 300–306.
+
+Added for v0.6 (checked online for the v0.6 plan; see `plans/v0.6.0-plan.md` for page numbers):
+- J. B. Rawlings, D. Q. Mayne, M. M. Diehl, *Model Predictive Control: Theory, Computation, and Design*, 2nd ed., Nob Hill Publishing, 2022 printing.
+- D. Q. Mayne, J. B. Rawlings, C. V. Rao, P. O. M. Scokaert, *Automatica* 36(6), 789–814, 2000. doi:10.1016/S0005-1098(99)00214-9 (extracted summary only).
