@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. Small Python scripts plot the CSV output.
 
-**Version 0.5.0** adds **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.6.0** adds **model-predictive control** (`opt/mpc.hpp`): iLQR is re-solved from the measured state at every 10 ms control step, warm-started with the previous plan and its feedback gains, with a fixed end time or a moving horizon and a terminal cost from the discrete Riccati equation. A closed-loop simulator runs the controller against a plant that may differ from its model. A pendulum 10 % heavier than the controller's model, on which the v0.5 plan failed, now swings up and stays up when it is given enough time. Version 0.5.0 added **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -26,6 +26,9 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `runtime_opt.hpp`: iLQR on typed-in models with 1 to 12 states and 1 to 4 controls, with progress and cancel (include it explicitly; `nds.hpp` does not) | v0.5.0 |
 | `opt/ilqr.hpp`: iLQR with regularisation, line search, box-limited controls and feedback gains; closed-loop tracking | v0.5.0 |
 | `opt/box_qp.hpp`: box-constrained QP by projected Newton | v0.5.0 |
+| `opt/mpc.hpp`: model-predictive control with iLQR, receding or shrinking horizon | v0.6.0 |
+| `opt/dare.hpp`: discrete algebraic Riccati equation, LQR law and terminal cost at an equilibrium | v0.6.0 |
+| `opt/closed_loop.hpp`: controller + plant simulation with model mismatch and kicks | v0.6.0 |
 | `opt/discretize.hpp`, `opt/cost.hpp`: RK4 zero-order-hold map with exact Jacobians; quadratic costs and general costs differentiated with nested dual numbers | v0.5.0 |
 
 ---
@@ -46,6 +49,7 @@ You need CMake ≥ 3.20 and a C++20 compiler. Tests download Catch2 v3.7.1 throu
    .\build\msvc\Release\lorenz_and_vanderpol.exe out
    .\build\msvc\Release\duffing_chaos.exe out_v040 --quick   # v0.4 benchmark, reduced sizes; drop --quick for the full run
    .\build\msvc\Release\swing_up.exe out_v050                # v0.5 iLQR swing-up benchmark (about 1 s)
+   .\build\msvc\Release\mpc_swing_up.exe out_v060            # v0.6 MPC benchmark (about 20 s); --quick runs R1 to R3 only
    ```
 
 ### Linux / macOS (GCC or Clang)
@@ -61,7 +65,7 @@ python3 python/plot_v010.py out      # needs numpy + matplotlib
 | Option | Default | Effect |
 |---|---|---|
 | `NDS_BUILD_TESTS` | ON | Catch2 unit tests (`nds_tests`) |
-| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift`, `stability_demo`, `duffing_chaos` and `swing_up` |
+| `NDS_BUILD_EXAMPLES` | ON | `lorenz_and_vanderpol`, `energy_drift`, `stability_demo`, `duffing_chaos`, `swing_up` and `mpc_swing_up` |
 | `NDS_USE_OPENMP` | ON | Links `OpenMP::OpenMP_CXX` when it is found. MSVC's `/openmp` implements OpenMP 2.0 ([Microsoft Learn](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support)), so parallel loops are written to fit that version. Two loops are parallel: the multi-start equilibrium search in `stability.hpp` (`analyze_all`) and the parameter sweeps in `chaos/bifurcation.hpp`. Without OpenMP both run serially with the same results. |
 | `NDS_NATIVE` | OFF | GCC/Clang only: `-march=native` |
 | `NDS_BUILD_APPS` | ON | `nds_run` command-line runner (no extra dependencies) |
@@ -186,6 +190,32 @@ nds::RuntimeOptConfig cfg;                        // horizon from the model; box
 auto r = nds::optimize(model, cfg);               // r.u, r.x (row-major), r.K, r.history, r.cost
 // 67 iterations, J = 8.702650091e-05: the same iterations as the compiled run, cost equal to 1e-10 (tested)
 ```
+
+### Model-predictive control (v0.6)
+
+```cpp
+using namespace nds::opt;
+const nds::systems::ControlledPendulum model;     // what the controller believes
+nds::systems::ControlledPendulum plant = model;
+plant.m = 1.1;                                    // the real pendulum is 10 % heavier
+const double h = 0.01;
+QuadraticCost<2, 1> cost;
+cost.h = h;
+cost.Q = {{{1.0, 0.0}, {0.0, 0.1}}};
+cost.R[0][0] = 0.5;
+cost.x_target = {3.14159265358979323846, 0.0};
+const auto lqr = local_lqr<2, 1>(model, cost.x_target, {0.0}, cost.Q, cost.R, h);
+cost.Qf = lqr.dare.P;                             // terminal cost from the Riccati equation
+MpcOptions opt;
+opt.horizon = 500;                                // 5 s; 1 iLQR iteration per step by default
+MpcController<2, 1, nds::systems::ControlledPendulum, QuadraticCost<2, 1>> mpc(
+    model, cost, h, ControlLimits<1>({-2.0}, {2.0}), opt, lqr);
+mpc.reset(0.0, {0.0, 0.0});                       // first solve, to convergence
+auto run = simulate_closed_loop<2, 1>(plant,
+    [&](std::size_t, double t, const nds::State<2>& x) { return mpc.step(t, x); },
+    {0.0, 0.0}, 0.0, h, 2000);                    // run.t, run.x, run.u
+```
+In your own control loop, call `mpc.step(t, x)` once per step with the measured state. `mpc.last()` reports the iterations, plan cost, solve time and whether a fallback was used; `mpc.plan()` is the current plan. `HorizonMode::Shrinking` keeps the end time fixed, and `replan_every` follows the gains between solves.
 
 ---
 
@@ -406,6 +436,22 @@ The last two lines are the "improved" value update (their Eqs. 11), which stays 
 
 **Forward pass.** û_k = u_k + αk_k + K_k(x̂_k − x_k), x̂_{k+1} = F(x̂_k, û_k), for α = 1, ½, ¼, … The step is accepted when the actual reduction divided by the expected reduction −(αΣkᵀQ_u + ½α²ΣkᵀQ_uu k) exceeds c₁ = 10⁻⁴ (Tassa 2012, Eq. 13; the paper gives no value for c₁, so 10⁻⁴ and the halving are this library's choices). The iteration stops when an accepted step lowers J by less than 10⁻⁸|J|, or when max‖k‖∞ < 10⁻⁸ with μ = 0.
 
+### Model-predictive control (v0.6)
+
+At each control step the problem above is solved again from the measured state x_j and the first control is applied (Tassa, Erez & Todorov 2012, §I). By default the solver does **one iteration** per step.
+
+**Warm start.** The previous plan (x̄, ū, K) is shifted by one step and rolled out on the model with its gains, u_i = clamp(ū_{i+1} + K_{i+1}(x_i − x̄_{i+1})). Replaying ū alone lets a state error grow like e^{λt}, with λ = √(g/l) = 3.13 s⁻¹ for the upright pendulum. Both versions are evaluated and the cheaper one is used. In receding mode the last control comes from the LQR law at the target, as in the terminal control law of Rawlings, Mayne & Diehl (2022, Eq. 2.29).
+
+**Terminal cost.** With a moving horizon, φ = ½(x − x\*)ᵀP(x − x\*), where P solves the discrete Riccati equation at the target (their Eq. 1.18):
+
+```
+P = Q + AᵀPA − AᵀPB (BᵀPB + R)⁻¹ BᵀPA ,   K = −(BᵀPB + R)⁻¹ BᵀPA
+```
+
+A and B are the exact Jacobians of the RK4 map, Q and R include the factor h, and P is found by repeating the backward Riccati iteration (Eq. 1.10). For a linear system without limits, MPC with this terminal cost is exactly the LQR law for any horizon (§2.5.1), which the tests check.
+
+**No stability guarantee is claimed.** The MPC stability theorems need a terminal set and a local controller valid on it, or further conditions when the terminal constraint is dropped (Mayne et al. 2000, §3.3; Rawlings, Mayne & Diehl 2022, Theorems 2.19 and 2.41). These are not checked here. What follows is measured behaviour.
+
 ## Numerical verification (`nds_tests`)
 
 Built with GCC 13.3, `-O3`, on a cloud Linux container. The observed order is p = log₂(e(h)/e(h/2)).
@@ -493,6 +539,14 @@ Trajectory-optimisation checks (v0.5), in `test_controlled_systems.cpp`, `test_b
 - **Cost derivatives.** Gradients and Hessians from `Dual<Dual<double>>` match the analytic ones of a quadratic cost and of x₀u² + sin x₁ and 1 − cos(x₀ − π) to 1e-14.
 - **Regularisation.** A cost with ℓ_uu < 0 at the start (ℓ = −cos u at u ≈ π) makes the first backward pass fail; μ is raised 7 times (to 134), the pass succeeds, and the cost then decreases monotonically.
 - **Swing-ups.** Unlimited pendulum (T = 4 s) and limited pendulum (|u| ≤ 2, T = 6 s) end within 1e-2 and 2e-2 of upright; the double pendulum (|τ| ≤ 20, T = 5 s) within 5e-2 rad. No control exceeds its limit.
+
+Model-predictive control checks (v0.6), in `test_dare.cpp` and `test_mpc.cpp`:
+- **Riccati equation.** The scalar case matches its closed form to 1e-11. At upright, for the pendulum and the acrobot, the residual is below 1e-10, P is positive definite and A + BK is stable. A target that is not an equilibrium, or an unstable mode the control cannot reach, is reported as a failure.
+- **MPC equals LQR.** On an unstable linear system without limits, the MPC control equals Kx to 1e-8 for horizons of 1, 5 and 50 steps.
+- **Principle of optimality.** Without mismatch, shrinking-horizon MPC follows the offline P2 plan within 1e-2 in every state for all 600 steps, at no higher cost (1e-6 relative).
+- **Warm start and schedule.** The warm start never costs more than the plain shifted controls, and a solve never costs more than its warm start. Two one-iteration solves that carry μ over end at the same μ as one two-iteration solve.
+- **Fallback.** A NaN or infinite state gives a finite control inside the limits, is flagged, and the next step recovers with a cold start.
+- **Swing-ups.** The nominal pendulum is upright by 9 s and recovers from a 0.3 rad/s kick, with identical results in two runs. The 10 % heavier one is upright by 14 s. No control exceeds its limit.
 
 Model-language optimisation checks (v0.5), in `test_runtime_opt.cpp`:
 - **Parsing.** `control`, `cost` and `horizon` statements, defaults without a horizon, evaluation with and without controls, and 13 error cases: lower limit not below upper, a limit that depends on a state, a control in the final cost (directly or through a `let`), a cost given twice, a cost that is neither `running` nor `final`, an unknown horizon key, dt > T, T ≤ 0, a duplicate or state-clashing control name, more than 4 controls, and `cost` used as a parameter name.
@@ -656,7 +710,7 @@ What the table shows:
 | θ₀ + 0.05 rad | 1.92 | 2.3e-4 |
 | mass +10 % and θ₀ + 0.05 rad | 5.95 | 4.52 |
 
-The gains recover from an initial offset and a small mass error. With 10 % more mass they do not: the plan already uses the full ±2 N·m for 60 % of the time, and the gains of clamped controls are zero by construction, so there is no torque left to correct with. Re-planning from the current state (model-predictive control) is the usual fix and is not part of v0.5.
+The gains recover from an initial offset and a small mass error. With 10 % more mass they do not: the plan already uses the full ±2 N·m for 60 % of the time, and the gains of clamped controls are zero by construction, so there is no torque left to correct with. Re-planning from the current state (model-predictive control) is the usual fix; the [v0.6 benchmark](#benchmark-mpc_swing_up-v06) tests it on this case.
 
 `python python/plot_v050.py out` draws the convergence of every case, θ(t) and u(t) for the pendulum cases and the double-pendulum angles and torques, and writes the animations shown here.
 
@@ -665,6 +719,79 @@ The gains recover from an initial offset and a small mass error. With 10 % more 
 | Pendulum, \|u\| ≤ 2 N·m (P2) | Double pendulum (D1) | Acrobot (A1) |
 |---|---|---|
 | ![P2 swing-up](docs/images/swingup_P2.gif) | ![D1 swing-up](docs/images/swingup_D1.gif) | ![A1 swing-up](docs/images/swingup_A1.gif) |
+
+## Benchmark: `mpc_swing_up` (v0.6)
+
+`./mpc_swing_up out` (about 20 s with GCC 13.3, `--quick` for R1 to R3) runs the controller at h = 10 ms with one iLQR iteration per step. It always plans with the nominal model. The plant is integrated with DP45 (rtol 1e-10) and may be heavier, start elsewhere or be kicked. The state is measured exactly and computation time is not simulated. "Upright" means within 0.05 rad and 0.1 rad/s until the end of the run.
+
+**Is the +10 % case solvable at all?** Before judging MPC, the P2 problem was solved with a model that knows the true mass (1000 iterations at most, from zero controls and from 10 random starts; this was a separate check and is not part of the program). End errors:
+
+| horizon | m = 1.0 | m = 1.1 |
+|---|---|---|
+| 5.5 s | 0.177 | 0.557 |
+| 6.0 s | 9.9e-5 | 0.166 |
+| 6.5 s | 3.4e-5 | 1.8e-4 |
+| 8.0 s | 5.6e-5 | 6.9e-5 |
+
+At 6 s none of the 11 runs reached upright with m = 1.1, even with the right mass. That is not a proof that no 6 s solution exists, but it means the v0.5 failure is at least partly a lack of time.
+
+**R1: fixed end time, cost of P2.** End error, compared with the v0.5 plan applied open loop and with its gains:
+
+| perturbation | open loop, 6 s | gains, 6 s | **MPC, 6 s** | open loop, 8 s | gains, 8 s | **MPC, 8 s** |
+|---|---|---|---|---|---|---|
+| none | 9.9e-5 | 9.9e-5 | 9.9e-5 | 5.6e-5 | 5.6e-5 | 5.6e-5 |
+| mass +2 % | 2.21 | 2.1e-2 | 7.5e-3 | 3.05 | 3.4e-4 | 3.4e-4 |
+| mass +10 % | 6.00 | 3.70 | **2.23** | 5.70 | 4.4e-2 | **1.6e-3** |
+| θ₀ + 0.05 rad | 1.92 | 2.3e-4 | 9.5e-5 | 0.473 | 5.5e-5 | 3.9e-5 |
+| mass +10 % and θ₀ + 0.05 rad | 5.95 | 4.52 | **3.31** | 5.70 | 4.0e-2 | **1.1e-3** |
+
+The first two columns use an RK4 plant, as in v0.5; the MPC columns use the DP45 plant. MPC does not rescue the 6 s swing-up of the heavier pendulum. With 8 s it ends 27 times closer than the gains (4.4e-2 / 1.6e-3), but the gains alone already come close: most of the improvement over v0.5 is the extra time.
+
+**R2: receding horizon of 5 s**, Q = diag(1, 0.1), R = 0.5, Riccati terminal cost, 20 s. **R3:** the same controller, kicked at t = 15 s while balancing, 30 s:
+
+| run | upright from | ∫u² dt | median / max solve time |
+|---|---|---|---|
+| nominal | 6.20 s | 19.1 | 0.18 / 0.66 ms |
+| mass +2 % | 6.56 s | 21.7 | 0.18 / 0.51 ms |
+| mass +10 % | 11.10 s | 29.7 | 0.19 / 0.51 ms |
+| θ₀ + 0.05 rad | 6.20 s | 19.7 | 0.18 / 0.51 ms |
+| mass +10 % and θ₀ + 0.05 rad | 11.01 s | 29.5 | 0.19 / 0.52 ms |
+| kick 0.3 rad/s, nominal / +10 % | 0.15 / 0.17 s after the kick | – | – |
+| kick 1.5 rad/s, nominal / +10 % | 3.76 / 3.79 s after the kick | – | – |
+
+Every run ends upright and no run used the fallback. The heavier pendulum falls short on its first attempt (it peaks at 2.5 rad near t = 7.3 s), swings back and gets up on the next one. After the large kick the torque cannot hold the pendulum: it falls through the bottom and is brought back up.
+
+![Receding-horizon MPC](docs/images/mpc_receding.png)
+
+| 10 % heavier than the model | Kick of 1.5 rad/s |
+|---|---|
+| ![MPC, +10 % mass](docs/images/mpc_m110.gif) | ![MPC, kick](docs/images/mpc_kick.gif) |
+
+**R4 to R6: what the settings do** (receding mode, time to upright in s, "never" = not within 20 s):
+
+| setting | nominal | mass +10 % |
+|---|---|---|
+| horizon 0.5, 1 or 2 s | never | never |
+| horizon 3 / 4 / 5 / 6 s | 9.54 / 7.23 / 6.20 / 6.20 | 12.15 / 12.07 / 11.10 / 11.12 |
+| 1 / 2 / 5 iterations per step | 6.20 / 6.20 / 6.20 | 11.10 / 11.13 / 11.25 |
+| up to 200 iterations, until converged | 6.20 | 13.98 |
+| solve every 5 / 10 / 20 steps | 6.20 / 6.20 / 6.19 | 11.31 / 11.53 / 12.50 |
+| warm start without the gains | 6.20 | **never** |
+| regularisation not carried over | 6.20 | 11.10 |
+
+- **The horizon must cover the swing-up.** Up to 2 s the controller pushes at full torque for the whole run and never pumps.
+- **More iterations per step did not help.** With the wrong mass, solving to convergence was slower to get upright than one iteration. I have not traced why.
+- **The gains in the warm start are essential** under model error. Carrying the regularisation over made no difference in these runs.
+
+![Horizon sweep](docs/images/mpc_sweeps.png)
+
+**R7, R8: double pendulum and acrobot** (|τ| ≤ 20 N·m, R = 0.1, horizons 3 s and 5 s, 20 s): the double pendulum is upright from 2.35 s, and from 2.43 s with m₂ + 10 % (median solve 0.41 ms, maximum 0.97 ms). The acrobot is upright from 4.79 s, and from 6.49 s with m₂ + 10 % (median 0.57 and 0.63 ms, maximum 1.36 ms).
+
+**Tuning.** The planned starting weights (R = 0.01) failed: the first solve settled in a local minimum that leans on the motor instead of pumping. The pendulum weights were then chosen from a sweep on the **nominal** pendulum only and fixed before any perturbed run. Q = diag(1, 0.1) with R from 0.1 to 2 and a horizon of 5 or 6 s all swung up in that sweep. The double-pendulum and acrobot weights are first guesses, not tuned.
+
+**Timing.** Solve times are wall times of single runs on a cloud container (GCC 13.3, `-O3`). With one iteration per step the largest value in any run was 2.3 ms, against the 10 ms control step. The first solve, done before the motion starts, takes 4 ms (receding pendulum) to 136 ms (acrobot). This is not a hard real-time guarantee.
+
+`python python/plot_v060.py out` draws the figures and animations.
 
 ## Demo: `stability_demo` (v0.2)
 
@@ -690,15 +817,17 @@ include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp 
                io.hpp systems.hpp types.hpp nds.hpp chaos.hpp runtime.hpp runtime_chaos.hpp runtime_opt.hpp
                trajectory_opt.hpp
                chaos/{lyapunov.hpp, poincare.hpp, bifurcation.hpp}
-               opt/{discretize.hpp, cost.hpp, box_qp.hpp, ilqr.hpp}
+               opt/{discretize.hpp, cost.hpp, box_qp.hpp, ilqr.hpp, dare.hpp, mpc.hpp, closed_loop.hpp}
                expr/{parser.hpp, model.hpp, presets.hpp}
 examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp duffing_chaos.cpp swing_up.cpp
+               mpc_swing_up.cpp
 apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke_test.cpp}
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
                test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
                test_lyapunov.cpp test_poincare.cpp test_bifurcation.cpp
                test_controlled_systems.cpp test_box_qp.cpp test_ilqr.cpp test_runtime_opt.cpp
-python/        plot_v010.py plot_v020.py plot_v040.py plot_v050.py
+               test_dare.cpp test_mpc.cpp
+python/        plot_v010.py plot_v020.py plot_v040.py plot_v050.py plot_v060.py
 docs/          DESIGN_RATIONALE.md  images/
 cmake/         CompilerWarnings.cmake
 ```
@@ -736,6 +865,8 @@ cmake/         CompilerWarnings.cmake
 - E. Todorov, W. Li, "A generalized iterative LQG method for locally-optimal feedback control of constrained nonlinear stochastic systems," *Proc. American Control Conference 2005*, 300–306.
 - D. Q. Mayne, "A second-order gradient method of optimizing non-linear discrete time systems," *Int. J. Control* 3, 85–95, 1966; D. H. Jacobson, D. Q. Mayne, *Differential Dynamic Programming*, American Elsevier, 1970 (background on DDP; not read).
 - M. W. Spong, "The swing up control problem for the Acrobot," *IEEE Control Systems* 15(1), 49–55, 1995. doi:10.1109/37.341864 (not read; the acrobot here uses unit parameters)
+- J. B. Rawlings, D. Q. Mayne, M. M. Diehl, *Model Predictive Control: Theory, Computation, and Design*, 2nd ed., Nob Hill Publishing, 2022 printing. https://engineering.ucsb.edu/~jbraw/mpc/MPC-book-2nd-edition-4th-printing.pdf
+- D. Q. Mayne, J. B. Rawlings, C. V. Rao, P. O. M. Scokaert, "Constrained model predictive control: Stability and optimality," *Automatica* 36(6), 789–814, 2000. doi:10.1016/S0005-1098(99)00214-9 (read through an extracted summary, not page by page)
 
 ## License
 MIT. See `LICENSE`.
