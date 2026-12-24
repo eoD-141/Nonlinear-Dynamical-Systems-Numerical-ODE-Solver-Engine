@@ -9,6 +9,7 @@
 /// It is integrated by DP45 at tight tolerances by default, so the controller's RK4 model is not
 /// assumed to be exact. Computation time is treated as zero.
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -36,6 +37,7 @@ struct ClosedLoopOptions {
     PlantMethod method = PlantMethod::DP45;
     double rtol = 1e-10;
     double atol = 1e-12;
+    const std::atomic<bool>* cancel = nullptr;   ///< checked before every sample
 };
 
 template <std::size_t N, std::size_t M>
@@ -44,6 +46,7 @@ struct ClosedLoopResult {
     std::vector<State<N>> x;              ///< plant state at the samples (after a kick, if any)
     std::vector<Vec<double, M>> u;        ///< applied controls
     bool ok = true;                       ///< false if the plant integration failed or left the finite range
+    bool cancelled = false;               ///< stopped by ClosedLoopOptions::cancel
 };
 
 /// Simulate `steps` samples of length h. `controller(k, t, x)` returns the control of step k;
@@ -69,6 +72,7 @@ ClosedLoopResult<N, M> simulate_closed_loop(const Plant& plant, Controller&& con
         r.t.push_back(t);
         r.x.push_back(x);
         if (k == steps) break;
+        if (opt.cancel && opt.cancel->load()) { r.cancelled = true; break; }
         const Vec<double, M> u = controller(k, t, x);
         observer(k);
         r.u.push_back(u);

@@ -16,7 +16,7 @@ struct Preset {
     double t1;                 ///< suggested end time
 };
 
-inline constexpr std::array<Preset, 11> presets{{
+inline constexpr std::array<Preset, 12> presets{{
     {"lorenz", "Lorenz attractor", R"(# Lorenz (1963): chaotic attractor
 param sigma = 10, rho = 28, beta = 8/3
 x' = sigma*(y - x)
@@ -125,6 +125,21 @@ cost running = 0.5e-3*(u1^2 + u2^2)
 cost final   = 50*((th1 - pi)^2 + (th2 - pi)^2) + 5*(w1^2 + w2^2)
 horizon T = 5, dt = 0.01
 )", "rk4", 5.0},
+    {"pendulum_mpc", "Pendulum under MPC, |u| <= 2 (v0.6)", R"(# Torque-limited pendulum for model-predictive control (NDS v0.6 benchmark R2):
+# Optimise tab, Closed loop (MPC), or  nds_run --mpc --plant m=1.1 --kick 15:w=0.3
+# The running state cost rewards arriving early and staying up; without it, a horizon that moves
+# with the clock would never be in a hurry. theta from the downward vertical (0 = hanging).
+param g = 9.8, l = 1, m = 1, mu = 0.01, umax = 2
+control u in [-umax, umax]
+let e = th - pi
+th' = w
+w'  = -(g/l)*sin(th) - mu/(m*l^2)*w + u/(m*l^2)
+init th = 0, w = 0
+cost running = 0.5*(e^2 + 0.1*w^2) + 0.25*u^2
+# Riccati solution for these parameters, weights and dt (nds::opt::local_lqr at th = pi)
+cost final   = 0.5*(31.2122*e^2 + 2*9.85157*e*w + 3.14232*w^2)
+horizon T = 5, dt = 0.01
+)", "rk4", 20.0},
 }};
 
 inline const Preset* find_preset(std::string_view name) {

@@ -71,6 +71,12 @@ void App::load_preset(const nds::expr::Preset& p) {
     if (p.name != "henon_heiles") { sec_px = 0; sec_py = 1; }
     opt_px = 0; opt_py = 1;
     if (p.name == "double_pendulum_swingup") { opt_px = 0; opt_py = 1; }
+    mpc_t1 = p.t1;
+    mpc_plant.clear();
+    mpc_kick = false;
+    mpc_kick_state = 0;
+    if (p.name == "pendulum_mpc") { mpc_kick_t = 15.0; mpc_kick_dx = 0.3; mpc_kick_state = 1; select_opt_view = 1; }
+    else if (model && model->num_controls() > 0) select_opt_view = 0;
 }
 
 void App::recompile() {
@@ -91,6 +97,10 @@ void App::recompile() {
         model = std::move(m);
         opt_T = model->horizon_T();
         opt_dt = model->horizon_dt();
+        std::erase_if(mpc_plant, [&](const auto& kv) {
+            const auto& names = model->param_names();
+            return std::find(names.begin(), names.end(), kv.first) == names.end();
+        });
     } catch (const nds::expr::CompileError& e) {
         errors = e.diagnostics;
         model.reset();
@@ -392,6 +402,77 @@ bool App::export_optimise_csv(const std::string& path) {
     return static_cast<bool>(f);
 }
 
+bool App::start_mpc() {
+    if (chaos_running() || !model || model->num_controls() == 0) return false;
+    auto j = new_job(ChaosKind::Mpc);
+    chaos = j;
+    chaos_message.clear();
+    const nds::expr::Model m = *model;
+    nds::expr::Model plant = m;
+    if (!mpc_plant.empty()) {
+        auto over = param_overrides;
+        for (const auto& [name, v] : mpc_plant) over[name] = v;
+        try {
+            plant = nds::expr::Model::compile(compiled_source, over);
+        } catch (const nds::expr::CompileError& e) {
+            j->mpc.emplace();
+            j->mpc->error = std::string("the plant does not compile with these parameters: ") + e.what();
+            j->done.store(true);
+            return true;
+        }
+    }
+    nds::RuntimeMpcConfig c;
+    c.T = opt_T;
+    c.dt = opt_dt;
+    c.t0 = cfg.t0;
+    c.t1 = cfg.t0 + mpc_t1;
+    c.x0 = x0;
+    c.use_limits = opt_limits;
+    c.shrinking = mpc_shrinking;
+    c.iters_per_step = static_cast<std::size_t>(std::max(1, mpc_iters));
+    c.first_iters = static_cast<std::size_t>(std::max(1, opt_max_iter));
+    c.replan_every = static_cast<std::size_t>(std::max(1, mpc_replan));
+    c.max_plans = 200;
+    if (mpc_kick) {
+        nds::RuntimeKick k;
+        k.t = cfg.t0 + mpc_kick_t;
+        k.dx.assign(m.dim(), 0.0);
+        k.dx[static_cast<std::size_t>(std::clamp(mpc_kick_state, 0, static_cast<int>(m.dim()) - 1))] = mpc_kick_dx;
+        c.kicks.push_back(std::move(k));
+    }
+    mpc_states = m.state_names();
+    mpc_controls = m.control_names();
+    mpc_lo = opt_limits ? m.control_lo() : std::vector<double>{};
+    mpc_hi = opt_limits ? m.control_hi() : std::vector<double>{};
+    chaos_worker = std::jthread([j, m, plant, c] {
+        j->mpc = nds::run_mpc(m, plant, c, &j->cancel, [&](double f) { j->permille.store(static_cast<int>(1000.0 * f)); });
+        j->wall_ms = j->mpc->wall_ms;
+        j->done.store(true);
+    });
+    return true;
+}
+
+bool App::export_mpc_csv(const std::string& path) {
+    if (!mpc_res || mpc_res->u.empty()) return false;
+    const auto& r = *mpc_res;
+    std::ofstream f(path);
+    if (!f) return false;
+    f << std::setprecision(std::numeric_limits<double>::max_digits10) << 't';
+    for (const auto& n : mpc_states) f << ',' << n;
+    for (const auto& n : mpc_controls) f << ',' << n;
+    f << ",plan_cost,iterations,solve_ms,fallback\n";
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+    for (std::size_t k = 0; k < r.t.size(); ++k) {
+        const std::size_t ku = std::min(k, K - 1);
+        f << r.t[k];
+        for (std::size_t i = 0; i < n; ++i) f << ',' << r.x[k * n + i];
+        for (std::size_t i = 0; i < m; ++i) f << ',' << r.u[ku * m + i];
+        const auto& s = r.steps[ku];
+        f << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0) << '\n';
+    }
+    return static_cast<bool>(f);
+}
+
 void App::pull_chaos() {
     if (!chaos || !chaos->done.load()) return;
     if (chaos_worker.joinable()) chaos_worker.join();
@@ -457,6 +538,26 @@ void App::pull_chaos() {
                 }
                 opt_cursor = 1.0f;
                 opt_play = false;
+            }
+            break;
+        case ChaosKind::Mpc:
+            if (chaos->mpc) {
+                mpc_res = std::move(chaos->mpc);
+                chaos->mpc.reset();
+                const auto& r = *mpc_res;
+                if (!r.error.empty()) chaos_message = "Error: " + r.error;
+                else if (r.steps.empty()) chaos_message = "Cancelled.";
+                else {
+                    const auto ms = r.sorted_solve_ms();
+                    std::snprintf(buf, sizeof buf, "%s%zu control steps in %.1f s; first solve %.0f ms, then median %.2f, max %.2f ms.",
+                                  r.cancelled ? "Cancelled: " : "", r.steps.size(), chaos->wall_ms / 1000.0,
+                                  r.steps.front().solve_ms, ms.empty() ? 0.0 : ms[ms.size() / 2], ms.empty() ? 0.0 : ms.back());
+                    chaos_message = buf;
+                    if (r.fallbacks) chaos_message += " " + std::to_string(r.fallbacks) + " step(s) without a usable plan (zero control).";
+                    if (!r.first_converged && !r.cancelled) chaos_message += " The first solve did not converge.";
+                }
+                mpc_cursor = 1.0f;
+                mpc_play = false;
             }
             break;
         case ChaosKind::None: break;
@@ -1033,17 +1134,20 @@ ImGuiTabItemFlags tab_flags_for(int selected, int i) { return selected == i ? Im
 
 } // namespace
 
-void draw_optimise(App& a) {
-    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
-    if (a.model->num_controls() == 0) {
-        ImGui::TextWrapped("This tab optimises control inputs with iLQR (Li & Todorov 2004; regularisation and line "
-                           "search of Tassa, Erez & Todorov 2012; control limits by the box QP of Tassa, Mansard & "
-                           "Todorov 2014). The model needs control inputs and a cost, for example:");
-        ImGui::TextUnformatted("    control u in [-2, 2]\n    cost running = 1e-5*u^2\n    cost final = (th - pi)^2 + w^2\n"
-                               "    horizon T = 6, dt = 0.01");
-        ImGui::TextWrapped("The examples pendulum_swingup and double_pendulum_swingup are set up this way.");
-        return;
-    }
+namespace {
+
+/// Axes of a control plot. With finite limits the y range is fixed to the widest ones plus 10%,
+/// so that the limit lines stay visible. `lo` is empty when no limits apply.
+void setup_control_axes(std::size_t m, const std::vector<double>& lo, const std::vector<double>& hi) {
+    double ylo = std::numeric_limits<double>::infinity(), yhi = -ylo;
+    for (std::size_t j = 0; j < m && j < lo.size(); ++j)
+        if (std::isfinite(lo[j]) && std::isfinite(hi[j])) { ylo = std::min(ylo, lo[j]); yhi = std::max(yhi, hi[j]); }
+    const bool fixed_y = ylo < yhi;
+    ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, fixed_y ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit);
+    if (fixed_y) ImPlot::SetupAxisLimits(ImAxis_Y1, ylo - 0.1 * (yhi - ylo), yhi + 0.1 * (yhi - ylo), ImPlotCond_Always);
+}
+
+void draw_plan(App& a) {
     ImGui::TextWrapped("Finds the controls that minimise the cost over the horizon, starting from the initial values on "
                        "the left. The dynamics are one RK4 step per dt with the control held constant; their exact "
                        "Jacobians come from dual numbers. Other tabs simulate the model with the controls set to 0.");
@@ -1137,14 +1241,7 @@ void draw_optimise(App& a) {
             ImPlot::EndPlot();
         }
         if (ImPlot::BeginPlot("Controls")) {
-            // with finite limits, fix the y range to the widest limits plus 10% so the limit lines stay visible
-            double ylo = std::numeric_limits<double>::infinity(), yhi = -ylo;
-            if (a.opt_limits)
-                for (std::size_t j = 0; j < m && j < a.opt_lo.size(); ++j)
-                    if (std::isfinite(a.opt_lo[j]) && std::isfinite(a.opt_hi[j])) { ylo = std::min(ylo, a.opt_lo[j]); yhi = std::max(yhi, a.opt_hi[j]); }
-            const bool fixed_y = ylo < yhi;
-            ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, fixed_y ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit);
-            if (fixed_y) ImPlot::SetupAxisLimits(ImAxis_Y1, ylo - 0.1 * (yhi - ylo), yhi + 0.1 * (yhi - ylo), ImPlotCond_Always);
+            setup_control_axes(m, a.opt_limits ? a.opt_lo : std::vector<double>{}, a.opt_hi);
             std::vector<double> col(K + 1);   // u_k held on [t_k, t_k+1); repeat the last value so the final step shows
             for (std::size_t j = 0; j < m; ++j) {
                 for (std::size_t k = 0; k <= K; ++k) col[k] = r.u[std::min(k, K - 1) * m + j];
@@ -1164,6 +1261,191 @@ void draw_optimise(App& a) {
     state_combo("phase y##opt", a.opt_py, a.opt_states);
     ImGui::Text("iterations %zu (%s), f evals %zu, dual sweeps %zu", r.iterations, r.stop_reason.c_str(), r.f_evals,
                 r.dual_sweeps);
+}
+
+/// Settings of the closed-loop simulation.
+void mpc_settings(App& a) {
+    const auto& pn = a.model->param_names();
+    ImGui::SetNextItemWidth(80); ImGui::InputDouble("horizon T##mpc", &a.opt_T, 0, 0, "%.4g"); ImGui::SameLine();
+    ImGui::SetNextItemWidth(80); ImGui::InputDouble("dt##mpc", &a.opt_dt, 0, 0, "%.4g"); ImGui::SameLine();
+    ImGui::BeginDisabled(a.mpc_shrinking);
+    ImGui::SetNextItemWidth(80); ImGui::InputDouble("simulated time", &a.mpc_t1, 0, 0, "%.4g");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("shrinking horizon", &a.mpc_shrinking);
+    help_marker("Off: the horizon has a constant length and moves with the clock; this needs a running state cost. "
+                "On: the end time is fixed at T and the simulation stops there.");
+    ImGui::SetNextItemWidth(60); ImGui::InputInt("iterations per solve", &a.mpc_iters, 0); ImGui::SameLine();
+    ImGui::SetNextItemWidth(60); ImGui::InputInt("steps between solves", &a.mpc_replan, 0); ImGui::SameLine();
+    ImGui::Checkbox("control limits##mpc", &a.opt_limits);
+    a.mpc_iters = std::max(1, a.mpc_iters);
+    a.mpc_replan = std::max(1, a.mpc_replan);
+
+    if (!pn.empty()) {
+        a.mpc_plant_param = std::clamp(a.mpc_plant_param, 0, static_cast<int>(pn.size()) - 1);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Plant differs in:");
+        help_marker("The simulated plant gets these parameter values. The controller does not know: it keeps planning with "
+                    "the model on the left.");
+        ImGui::SameLine();
+        state_combo("##plantparam", a.mpc_plant_param, pn, 90.0f);
+        ImGui::SameLine();
+        const auto sel = static_cast<std::size_t>(a.mpc_plant_param);
+        if (ImGui::Button("Add##plant")) a.mpc_plant.emplace(pn[sel], a.model->param_values()[sel]);
+        for (auto it = a.mpc_plant.begin(); it != a.mpc_plant.end();) {
+            ImGui::PushID(it->first.c_str());
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(80); ImGui::InputDouble(it->first.c_str(), &it->second, 0, 0, "%.6g");
+            ImGui::SameLine();
+            const bool remove = ImGui::SmallButton("x");
+            ImGui::PopID();
+            if (remove) it = a.mpc_plant.erase(it);
+            else ++it;
+        }
+    }
+    ImGui::Checkbox("kick the plant", &a.mpc_kick);
+    if (a.mpc_kick) {
+        ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::InputDouble("at t0 +", &a.mpc_kick_t, 0, 0, "%.4g");
+        ImGui::SameLine(); state_combo("##kickstate", a.mpc_kick_state, a.model->state_names(), 80.0f);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::InputDouble("by", &a.mpc_kick_dx, 0, 0, "%.4g");
+    }
+}
+
+void draw_closed_loop(App& a) {
+    ImGui::TextWrapped("Model-predictive control: at every step dt the controller re-optimises the plan from the current state "
+                       "and applies its first control. The plant is integrated accurately (DP45) and may differ from the "
+                       "model. This is a simulation that is played back afterwards; computing time is not simulated.");
+    mpc_settings(a);
+    ImGui::BeginDisabled(a.chaos_running());
+    if (ImGui::Button("Simulate", ImVec2(180, 0))) a.start_mpc();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    chaos_status(a, ChaosKind::Mpc);
+    if (!a.mpc_res || a.mpc_res->u.empty()) return;
+    const auto& r = *a.mpc_res;
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m, rows = r.t.size();
+
+    if (ImGui::Button("Export CSV##mpc"))
+        a.chaos_message = a.export_mpc_csv("mpc.csv") ? "Wrote mpc.csv (t, states, controls, controller statistics)."
+                                                      : "Could not write mpc.csv.";
+    ImGui::SameLine();
+    ImGui::Checkbox("play##mpc", &a.mpc_play);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(260);
+    if (a.mpc_play) {
+        a.mpc_cursor += ImGui::GetIO().DeltaTime / static_cast<float>(std::max(0.1, r.t.back() - r.t.front()));
+        if (a.mpc_cursor > 1.0f) a.mpc_cursor = 0.0f;
+    }
+    ImGui::SliderFloat("time##mpc", &a.mpc_cursor, 0.0f, 1.0f, "");
+    const std::size_t kc = std::min(rows - 1, static_cast<std::size_t>(a.mpc_cursor * static_cast<float>(rows - 1) + 0.5f));
+    ImGui::SameLine();
+    std::string now = "t = ";
+    char b[64];
+    std::snprintf(b, sizeof b, "%.3f", r.t[kc]);
+    now += b;
+    for (std::size_t i = 0; i < n; ++i) {
+        std::snprintf(b, sizeof b, "  %s = %.4g", a.mpc_states[i].c_str(), r.x[kc * n + i]);
+        now += b;
+    }
+    ImGui::TextUnformatted(now.c_str());
+
+    // the stored plan in force at the cursor (the latest one made at or before it)
+    const nds::RuntimeMpcPlan* plan = nullptr;
+    for (const auto& p : r.plans) {
+        if (p.step > kc) break;
+        plan = &p;
+    }
+    const std::size_t plan_rows = plan ? plan->x.size() / n : 0;
+    std::vector<double> plan_t(plan_rows), plan_col(plan_rows), col(rows);
+    for (std::size_t i = 0; i < plan_rows; ++i) plan_t[i] = r.t.front() + static_cast<double>(plan->step + i) * r.h;
+    const ImVec4 plan_color(0.75f, 0.75f, 0.75f, 0.8f);
+
+    a.opt_px = std::clamp(a.opt_px, 0, static_cast<int>(n) - 1);
+    a.opt_py = std::clamp(a.opt_py, 0, static_cast<int>(n) - 1);
+    state_combo("phase x##mpc", a.opt_px, a.mpc_states); ImGui::SameLine();
+    state_combo("phase y##mpc", a.opt_py, a.mpc_states);
+    const auto px = static_cast<std::size_t>(a.opt_px), py = static_cast<std::size_t>(a.opt_py);
+
+    const float row_h = std::max(180.0f, ImGui::GetContentRegionAvail().y * 0.5f - 6.0f);
+    if (!ImPlot::BeginSubplots("##mpcplots", 2, 2, ImVec2(-1, 2 * row_h))) return;
+    if (ImPlot::BeginPlot("States: motion and current plan")) {
+        ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t k = 0; k < rows; ++k) col[k] = r.x[k * n + i];
+            ImPlot::PlotLine(a.mpc_states[i].c_str(), r.t.data(), col.data(), static_cast<int>(rows));
+        }
+        for (std::size_t i = 0; i < n && plan; ++i) {   // one legend entry for all states of the plan
+            for (std::size_t k = 0; k < plan_rows; ++k) plan_col[k] = plan->x[k * n + i];
+            ImPlot::PlotLine("plan", plan_t.data(), plan_col.data(), static_cast<int>(plan_rows), {ImPlotProp_LineColor, plan_color});
+        }
+        ImPlot::TagX(r.t[kc], ImVec4(1, 1, 1, 0.5f));
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("Phase")) {
+        ImPlot::SetupAxes(a.mpc_states[px].c_str(), a.mpc_states[py].c_str(), ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        const int stride = static_cast<int>(n * sizeof(double));
+        ImPlot::PlotLine("motion", &r.x[px], &r.x[py], static_cast<int>(rows), {ImPlotProp_Stride, stride});
+        if (plan)
+            ImPlot::PlotLine("plan", &plan->x[px], &plan->x[py], static_cast<int>(plan_rows),
+                             {ImPlotProp_Stride, stride, ImPlotProp_LineColor, plan_color});
+        const double cx = r.x[kc * n + px], cy = r.x[kc * n + py];
+        ImPlot::PlotScatter("now", &cx, &cy, 1);
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("Controls")) {
+        setup_control_axes(m, a.mpc_lo, a.mpc_hi);
+        for (std::size_t j = 0; j < m; ++j) {
+            for (std::size_t k = 0; k < rows; ++k) col[k] = r.u[std::min(k, K - 1) * m + j];
+            ImPlot::PlotStairs(a.mpc_controls[j].c_str(), r.t.data(), col.data(), static_cast<int>(rows));
+            if (j < a.mpc_lo.size() && std::isfinite(a.mpc_lo[j]) && std::isfinite(a.mpc_hi[j])) {
+                const double lims[2] = {a.mpc_lo[j], a.mpc_hi[j]};
+                ImPlot::PlotInfLines(("limits " + a.mpc_controls[j]).c_str(), lims, 2,
+                                     {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
+            }
+        }
+        ImPlot::TagX(r.t[kc], ImVec4(1, 1, 1, 0.5f));
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("Solve time per step")) {
+        ImPlot::SetupAxes("t", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
+        std::vector<double> ts, ms;
+        for (std::size_t k = 0; k < r.steps.size(); ++k)
+            if (r.steps[k].solve_ms > 0.0) { ts.push_back(r.t[k]); ms.push_back(r.steps[k].solve_ms); }
+        ImPlot::PlotLine("solve", ts.data(), ms.data(), static_cast<int>(ts.size()));
+        const double limit = 1000.0 * r.h;   // slower than this could not run in real time
+        ImPlot::PlotInfLines("control step", &limit, 1, {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
+        ImPlot::EndPlot();
+    }
+    ImPlot::EndSubplots();
+}
+
+} // namespace
+
+void draw_optimise(App& a) {
+    if (!a.model) { ImGui::TextUnformatted("Fix the model first."); return; }
+    if (a.model->num_controls() == 0) {
+        ImGui::TextWrapped("This tab optimises control inputs with iLQR (Li & Todorov 2004; regularisation and line "
+                           "search of Tassa, Erez & Todorov 2012; control limits by the box QP of Tassa, Mansard & "
+                           "Todorov 2014). The model needs control inputs and a cost, for example:");
+        ImGui::TextUnformatted("    control u in [-2, 2]\n    cost running = 1e-5*u^2\n    cost final = (th - pi)^2 + w^2\n"
+                               "    horizon T = 6, dt = 0.01");
+        ImGui::TextWrapped("The examples pendulum_swingup, double_pendulum_swingup and pendulum_mpc are set up this way.");
+        return;
+    }
+    if (ImGui::BeginTabBar("optviews")) {
+        const int sel = a.select_opt_view;
+        a.select_opt_view = -1;
+        if (ImGui::BeginTabItem("Plan (iLQR)", nullptr, tab_flags_for(sel, 0))) {
+            draw_plan(a);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Closed loop (MPC)", nullptr, tab_flags_for(sel, 1))) {
+            draw_closed_loop(a);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
 }
 
 void draw(App& a) {

@@ -14,6 +14,9 @@
 /// receding mode the missing last controls come from the LQR law at the target, as in the
 /// terminal control law of Rawlings, Mayne & Diehl (2nd ed., Eq. 2.29).
 ///
+/// A cost whose terminal part depends on time can provide `set_end_time(t)`: it is called with the
+/// end of the horizon before every solve, since that end moves in receding mode.
+///
 /// iLQR accepts only steps that lower the cost, so on the model a plan is never worse than its
 /// warm start. No stability guarantee follows from that: no terminal constraint is imposed and
 /// the conditions of the MPC stability theorems are not checked.
@@ -126,6 +129,11 @@ private:
         return steps_ < opt_.horizon ? opt_.horizon - steps_ : 0;
     }
 
+    /// Tell a time-dependent terminal cost where the horizon of K steps from t ends.
+    void set_horizon_end(double t, std::size_t K) {
+        if constexpr (requires { cost_.set_end_time(t); }) cost_.set_end_time(t + static_cast<double>(K) * h_);
+    }
+
     Control fallback_control(const State<N>& x) {
         info_.fallback = true;
         ++fallbacks_;
@@ -204,6 +212,7 @@ private:
         info_.cold_start = true;
         const std::size_t K = remaining();
         if (K == 0) return false;
+        set_horizon_end(t, K);
         guess.resize(K, Control{});
         mu_ = opt_.ilqr.mu_init;
         delta_ = opt_.ilqr.delta_init;
@@ -230,6 +239,7 @@ private:
             return planned(since_plan_, x);
         }
         const std::size_t K = remaining(), shift = since_plan_;
+        set_horizon_end(t, K);
         std::vector<Control> plain, with_gains;
         const double j_plain = warm_rollout(t, x, shift, K, false, plain);
         const double j_gains = opt_.warm_start_gains ? warm_rollout(t, x, shift, K, true, with_gains)

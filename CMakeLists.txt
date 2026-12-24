@@ -87,7 +87,8 @@ if(NDS_BUILD_TESTS)
     tests/test_ilqr.cpp
     tests/test_dare.cpp
     tests/test_mpc.cpp
-    tests/test_runtime_opt.cpp)
+    tests/test_runtime_opt.cpp
+    tests/test_runtime_mpc.cpp)
   target_link_libraries(nds_tests PRIVATE nds::nds Catch2::Catch2WithMain)
   nds_set_project_options(nds_tests)
   catch_discover_tests(nds_tests)

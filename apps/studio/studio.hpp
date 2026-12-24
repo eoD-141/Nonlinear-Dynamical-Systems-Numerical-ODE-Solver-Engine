@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "nds/nds.hpp"
+#include "nds/runtime_mpc.hpp"
 #include "nds/runtime_opt.hpp"
 
 namespace studio {
@@ -31,20 +32,22 @@ struct SharedRun {
     double wall_ms = 0.0;
 };
 
-/// A chaos-tool job (Lyapunov, section or sweep) or an iLQR optimisation (v0.5), on its own worker thread.
-enum class ChaosKind { None, Lyapunov, Section, Sweep, Optimise };
+/// A chaos-tool job (Lyapunov, section or sweep), an iLQR optimisation (v0.5) or a closed-loop MPC
+/// simulation (v0.6), on its own worker thread.
+enum class ChaosKind { None, Lyapunov, Section, Sweep, Optimise, Mpc };
 
 struct SharedChaos {
     ChaosKind kind = ChaosKind::None;
     std::atomic<bool> done{false};
     std::atomic<bool> cancel{false};
-    std::atomic<int> permille{0};                ///< progress 0..1000 (Lyapunov, section)
+    std::atomic<int> permille{0};                ///< progress 0..1000 (Lyapunov, section, optimise, MPC)
     std::atomic<std::size_t> sweep_done{0};      ///< values finished (sweep)
     std::size_t sweep_total = 0;
     std::optional<nds::RuntimeLyapunov> lyap;    ///< valid once done
     std::optional<nds::RuntimeSectionResult> section;
     std::optional<nds::RuntimeSweepResult> sweep;
     std::optional<nds::RuntimeOptResult> optimise;
+    std::optional<nds::RuntimeMpcResult> mpc;
     std::mutex opt_mtx;
     std::vector<double> opt_costs;               ///< J after each iteration, appended by the worker (v0.5)
     std::size_t opt_max_iter = 0;
@@ -129,6 +132,22 @@ struct App {
     float opt_cursor = 1.0f;                     ///< animation position, fraction of the horizon
     bool opt_play = false;
 
+    // ---- closed loop (v0.6): shares T, dt, the limits switch and the phase axes with the optimisation
+    double mpc_t1 = 10.0;                        ///< simulated time, reset by load_preset
+    int mpc_iters = 1, mpc_replan = 1;
+    bool mpc_shrinking = false;
+    std::map<std::string, double> mpc_plant;     ///< parameters that differ in the plant
+    int mpc_plant_param = 0;                     ///< selection in the "add" list
+    bool mpc_kick = false;
+    double mpc_kick_t = 5.0, mpc_kick_dx = 0.3;
+    int mpc_kick_state = 0;
+    std::optional<nds::RuntimeMpcResult> mpc_res;
+    std::vector<std::string> mpc_states, mpc_controls;   ///< names of the model the result belongs to
+    std::vector<double> mpc_lo, mpc_hi;                  ///< its control limits (empty: none applied)
+    float mpc_cursor = 1.0f;                     ///< playback position, fraction of the simulated time
+    bool mpc_play = false;
+    int select_opt_view = -1;                    ///< set to 0 (plan) or 1 (closed loop) to switch on the next frame
+
     int select_tab = -1;                         ///< set to 0..7 to switch the plot tab on the next frame
 
     // ---- files
@@ -166,6 +185,10 @@ struct App {
     // trajectory optimisation (v0.5)
     bool start_optimise();
     bool export_optimise_csv(const std::string& path);   ///< t, states, controls, gains
+
+    // closed loop (v0.6)
+    bool start_mpc();
+    bool export_mpc_csv(const std::string& path);        ///< t, states, controls, controller statistics
 };
 
 /// Draw one frame of the whole UI into the current ImGui context (call between NewFrame and Render).
