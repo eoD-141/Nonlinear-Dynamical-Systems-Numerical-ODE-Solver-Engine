@@ -16,7 +16,7 @@ struct Preset {
     double t1;                 ///< suggested end time
 };
 
-inline constexpr std::array<Preset, 12> presets{{
+inline constexpr std::array<Preset, 13> presets{{
     {"lorenz", "Lorenz attractor", R"(# Lorenz (1963): chaotic attractor
 param sigma = 10, rho = 28, beta = 8/3
 x' = sigma*(y - x)
@@ -137,6 +137,22 @@ w'  = -(g/l)*sin(th) - mu/(m*l^2)*w + u/(m*l^2)
 init th = 0, w = 0
 cost running = 0.5*(e^2 + 0.1*w^2) + 0.25*u^2
 # Riccati solution for these parameters, weights and dt (nds::opt::local_lqr at th = pi)
+cost final   = 0.5*(31.2122*e^2 + 2*9.85157*e*w + 3.14232*w^2)
+horizon T = 5, dt = 0.01
+)", "rk4", 20.0},
+    {"pendulum_adaptive", "Pendulum that learns its mass and a torque bias (v0.7)", R"(# The pendulum of pendulum_mpc with an unknown mass m and an unknown constant torque d
+# (NDS v0.7 benchmark R3): Optimise tab, Closed loop (MPC), or
+#   nds_run --preset pendulum_adaptive --mpc --plant m=1.1 --plant d=0.2 --noise th=0.002
+#           --noise w=0.02 --estimate m=0.2:0.5:2 --estimate d=0.3:-1:1
+# The cost asks for u + d = 0: holding the pendulum against a bias d takes u = -d.
+param g = 9.8, l = 1, m = 1, mu = 0.01, umax = 2, d = 0
+control u in [-umax, umax]
+let e = th - pi
+th' = w
+w'  = -(g/l)*sin(th) + (u + d - mu*w)/(m*l^2)
+init th = 0, w = 0
+cost running = 0.5*(e^2 + 0.1*w^2) + 0.25*(u + d)^2
+# Riccati solution for m = 1 (as in pendulum_mpc); it is not updated with the mass
 cost final   = 0.5*(31.2122*e^2 + 2*9.85157*e*w + 3.14232*w^2)
 horizon T = 5, dt = 0.01
 )", "rk4", 20.0},

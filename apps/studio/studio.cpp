@@ -75,7 +75,16 @@ void App::load_preset(const nds::expr::Preset& p) {
     mpc_plant.clear();
     mpc_kick = false;
     mpc_kick_state = 0;
-    if (p.name == "pendulum_mpc") { mpc_kick_t = 15.0; mpc_kick_dx = 0.3; mpc_kick_state = 1; select_opt_view = 1; }
+    mpc_seed = 1;
+    mpc_noise.assign(mpc_noise.size(), 0.0);
+    mpc_measured.assign(mpc_measured.size(), 1);
+    mpc_estimate.clear();
+    if (p.name == "pendulum_adaptive" && model) {   // benchmark R3 of v0.7
+        mpc_plant = {{"m", 1.1}, {"d", 0.2}};
+        mpc_noise = {0.002, 0.02};
+        mpc_estimate = {{"m", 0.2, 0.5, 2.0}, {"d", 0.3, -1.0, 1.0}};
+        mpc_kick_t = 15.0; mpc_kick_dx = 0.3; mpc_kick_state = 1; select_opt_view = 1;
+    } else if (p.name == "pendulum_mpc") { mpc_kick_t = 15.0; mpc_kick_dx = 0.3; mpc_kick_state = 1; select_opt_view = 1; }
     else if (model && model->num_controls() > 0) select_opt_view = 0;
 }
 
@@ -97,10 +106,16 @@ void App::recompile() {
         model = std::move(m);
         opt_T = model->horizon_T();
         opt_dt = model->horizon_dt();
-        std::erase_if(mpc_plant, [&](const auto& kv) {
+        const auto unknown = [&](const std::string& name) {
             const auto& names = model->param_names();
-            return std::find(names.begin(), names.end(), kv.first) == names.end();
-        });
+            return std::find(names.begin(), names.end(), name) == names.end();
+        };
+        std::erase_if(mpc_plant, [&](const auto& kv) { return unknown(kv.first); });
+        std::erase_if(mpc_estimate, [&](const auto& e) { return unknown(e.param); });
+        if (!same_states) {
+            mpc_noise.assign(model->dim(), 0.0);
+            mpc_measured.assign(model->dim(), 1);
+        }
     } catch (const nds::expr::CompileError& e) {
         errors = e.diagnostics;
         model.reset();
@@ -440,6 +455,15 @@ bool App::start_mpc() {
         k.dx[static_cast<std::size_t>(std::clamp(mpc_kick_state, 0, static_cast<int>(m.dim()) - 1))] = mpc_kick_dx;
         c.kicks.push_back(std::move(k));
     }
+    if (std::any_of(mpc_noise.begin(), mpc_noise.end(), [](double v) { return v != 0.0; })) c.noise = mpc_noise;
+    if (std::find(mpc_measured.begin(), mpc_measured.end(), 0) != mpc_measured.end())
+        c.measured.assign(mpc_measured.begin(), mpc_measured.end());
+    c.seed = static_cast<std::uint64_t>(std::max(0, mpc_seed));
+    c.estimate = mpc_estimate;
+    mpc_true.clear();
+    for (const auto& e : c.estimate)
+        for (std::size_t i = 0; i < plant.param_names().size(); ++i)
+            if (plant.param_names()[i] == e.param) mpc_true.push_back(plant.param_values()[i]);
     mpc_states = m.state_names();
     mpc_controls = m.control_names();
     mpc_lo = opt_limits ? m.control_lo() : std::vector<double>{};
@@ -460,15 +484,27 @@ bool App::export_mpc_csv(const std::string& path) {
     f << std::setprecision(std::numeric_limits<double>::max_digits10) << 't';
     for (const auto& n : mpc_states) f << ',' << n;
     for (const auto& n : mpc_controls) f << ',' << n;
-    f << ",plan_cost,iterations,solve_ms,fallback\n";
-    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m;
+    f << ",plan_cost,iterations,solve_ms,fallback";
+    if (!r.nis.empty()) {
+        for (const auto& n : mpc_states) f << ',' << n << "_est";
+        for (const auto& n : r.estimated) f << ',' << n << "_est," << n << "_sd";
+        f << ",nis";
+    }
+    f << '\n';
+    const std::size_t n = r.dim, m = r.controls, K = r.u.size() / m, np = r.estimated.size();
     for (std::size_t k = 0; k < r.t.size(); ++k) {
         const std::size_t ku = std::min(k, K - 1);
         f << r.t[k];
         for (std::size_t i = 0; i < n; ++i) f << ',' << r.x[k * n + i];
         for (std::size_t i = 0; i < m; ++i) f << ',' << r.u[ku * m + i];
         const auto& s = r.steps[ku];
-        f << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0) << '\n';
+        f << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0);
+        if (!r.nis.empty()) {
+            for (std::size_t i = 0; i < n; ++i) f << ',' << r.x_est[ku * n + i];
+            for (std::size_t i = 0; i < np; ++i) f << ',' << r.p_est[ku * np + i] << ',' << r.p_sd[ku * np + i];
+            f << ',' << r.nis[ku];
+        }
+        f << '\n';
     }
     return static_cast<bool>(f);
 }
@@ -554,6 +590,12 @@ void App::pull_chaos() {
                                   r.steps.front().solve_ms, ms.empty() ? 0.0 : ms[ms.size() / 2], ms.empty() ? 0.0 : ms.back());
                     chaos_message = buf;
                     if (r.fallbacks) chaos_message += " " + std::to_string(r.fallbacks) + " step(s) without a usable plan (zero control).";
+                    for (std::size_t i = 0, np = r.estimated.size(); i < np && !r.p_est.empty(); ++i) {
+                        const std::size_t e = r.p_est.size() - np + i;
+                        std::snprintf(buf, sizeof buf, " %s = %.4g +- %.2g.", r.estimated[i].c_str(), r.p_est[e], r.p_sd[e]);
+                        chaos_message += buf;
+                    }
+                    if (r.jumps) chaos_message += " The filter assumed " + std::to_string(r.jumps) + " kick(s).";
                     if (!r.first_converged && !r.cancelled) chaos_message += " The first solve did not converge.";
                 }
                 mpc_cursor = 1.0f;
@@ -1263,6 +1305,95 @@ void draw_plan(App& a) {
                 r.dual_sweeps);
 }
 
+/// Sensor noise and the parameters to learn while the controller runs (v0.7).
+void estimation_settings(App& a) {
+    const auto& pn = a.model->param_names();
+    const auto& sn = a.model->state_names();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Sensors (measured, noise):");
+    help_marker("Standard deviation of the Gaussian noise added to each measurement. The controller only sees the "
+                "measurements. If a state is not measured or a parameter is estimated, a Kalman filter supplies the state.");
+    for (std::size_t i = 0; i < sn.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::SameLine();
+        bool on = a.mpc_measured[i] != 0;
+        if (ImGui::Checkbox("##measured", &on)) a.mpc_measured[i] = on ? 1 : 0;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!on);
+        ImGui::SetNextItemWidth(60); ImGui::InputDouble(sn[i].c_str(), &a.mpc_noise[i], 0, 0, "%.4g");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        a.mpc_noise[i] = std::max(0.0, a.mpc_noise[i]);
+        if (i % 4 == 3 && i + 1 < sn.size()) ImGui::NewLine();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(50); ImGui::InputInt("seed##mpc", &a.mpc_seed, 0);
+    a.mpc_seed = std::max(0, a.mpc_seed);
+    if (pn.empty()) return;
+
+    a.mpc_est_param = std::clamp(a.mpc_est_param, 0, static_cast<int>(pn.size()) - 1);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Estimate:");
+    help_marker("The controller learns these parameters while it runs, starting from the model's values. Give the uncertainty "
+                "of that first guess (standard deviation) and the range the estimate may take.");
+    ImGui::SameLine();
+    state_combo("##estparam", a.mpc_est_param, pn, 90.0f);
+    ImGui::SameLine();
+    const auto sel = static_cast<std::size_t>(a.mpc_est_param);
+    const bool present = std::any_of(a.mpc_estimate.begin(), a.mpc_estimate.end(), [&](const auto& e) { return e.param == pn[sel]; });
+    ImGui::BeginDisabled(present || a.mpc_estimate.size() >= nds::kMaxEstimated);
+    if (ImGui::Button("Add##estimate")) {
+        const double v = a.model->param_values()[sel], w = v != 0.0 ? std::abs(v) : 1.0;
+        a.mpc_estimate.push_back({pn[sel], 0.2 * w, v - 0.5 * w, v + w});
+    }
+    ImGui::EndDisabled();
+    for (std::size_t i = 0; i < a.mpc_estimate.size();) {
+        auto& e = a.mpc_estimate[i];
+        ImGui::PushID(e.param.c_str());
+        ImGui::Indent();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s  +-", e.param.c_str()); ImGui::SameLine();
+        ImGui::SetNextItemWidth(70); ImGui::InputDouble("within", &e.sd, 0, 0, "%.4g"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(70); ImGui::InputDouble("to", &e.lo, 0, 0, "%.4g"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(70); ImGui::InputDouble("##hi", &e.hi, 0, 0, "%.4g"); ImGui::SameLine();
+        const bool remove = ImGui::SmallButton("x");
+        ImGui::Unindent();
+        ImGui::PopID();
+        if (remove) a.mpc_estimate.erase(a.mpc_estimate.begin() + static_cast<std::ptrdiff_t>(i));
+        else ++i;
+    }
+}
+
+/// One plot per estimated parameter (estimate, +-2 sd band, the plant's value), then the innovation.
+void estimation_plots(App& a, const nds::RuntimeMpcResult& r, std::size_t kc) {
+    const std::size_t np = r.estimated.size(), K = r.nis.size();
+    std::vector<double> mid(K), lo(K), hi(K);
+    for (std::size_t j = 0; j < np; ++j) {
+        if (!ImPlot::BeginPlot(("Estimate of " + r.estimated[j]).c_str())) continue;
+        ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupLegend(ImPlotLocation_NorthEast);   // the first seconds matter most
+        for (std::size_t k = 0; k < K; ++k) {
+            mid[k] = r.p_est[k * np + j];
+            lo[k] = mid[k] - 2.0 * r.p_sd[k * np + j];
+            hi[k] = mid[k] + 2.0 * r.p_sd[k * np + j];
+        }
+        const ImVec4 c = ImPlot::GetColormapColor(0);
+        ImPlot::PlotShaded("+-2 sd", r.t.data(), lo.data(), hi.data(), static_cast<int>(K),
+                           {ImPlotProp_FillColor, c, ImPlotProp_FillAlpha, 0.25f});
+        ImPlot::PlotLine("estimate", r.t.data(), mid.data(), static_cast<int>(K), {ImPlotProp_LineColor, c});
+        if (j < a.mpc_true.size())
+            ImPlot::PlotInfLines("plant", &a.mpc_true[j], 1,
+                                 {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal, ImPlotProp_LineColor, ImPlot::GetColormapColor(1)});
+        ImPlot::TagX(r.t[kc], ImVec4(1, 1, 1, 0.5f));
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("Innovation (large: the model does not explain the sensors)")) {
+        ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::PlotLine("normalised, squared", r.t.data(), r.nis.data(), static_cast<int>(K));
+        ImPlot::EndPlot();
+    }
+}
+
 /// Settings of the closed-loop simulation.
 void mpc_settings(App& a) {
     const auto& pn = a.model->param_names();
@@ -1309,6 +1440,7 @@ void mpc_settings(App& a) {
         ImGui::SameLine(); state_combo("##kickstate", a.mpc_kick_state, a.model->state_names(), 80.0f);
         ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::InputDouble("by", &a.mpc_kick_dx, 0, 0, "%.4g");
     }
+    estimation_settings(a);
 }
 
 void draw_closed_loop(App& a) {
@@ -1366,8 +1498,9 @@ void draw_closed_loop(App& a) {
     state_combo("phase y##mpc", a.opt_py, a.mpc_states);
     const auto px = static_cast<std::size_t>(a.opt_px), py = static_cast<std::size_t>(a.opt_py);
 
-    const float row_h = std::max(180.0f, ImGui::GetContentRegionAvail().y * 0.5f - 6.0f);
-    if (!ImPlot::BeginSubplots("##mpcplots", 2, 2, ImVec2(-1, 2 * row_h))) return;
+    const int plot_rows = r.nis.empty() ? 2 : 2 + static_cast<int>(r.estimated.size() + 2) / 2;
+    const float row_h = std::max(180.0f, ImGui::GetContentRegionAvail().y / static_cast<float>(plot_rows) - 6.0f);
+    if (!ImPlot::BeginSubplots("##mpcplots", plot_rows, 2, ImVec2(-1, static_cast<float>(plot_rows) * row_h))) return;
     if (ImPlot::BeginPlot("States: motion and current plan")) {
         ImPlot::SetupAxes("t", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
         for (std::size_t i = 0; i < n; ++i) {
@@ -1417,6 +1550,7 @@ void draw_closed_loop(App& a) {
         ImPlot::PlotInfLines("control step", &limit, 1, {ImPlotProp_Flags, ImPlotInfLinesFlags_Horizontal});
         ImPlot::EndPlot();
     }
+    if (!r.nis.empty()) estimation_plots(a, r, kc);
     ImPlot::EndSubplots();
 }
 
@@ -1430,7 +1564,7 @@ void draw_optimise(App& a) {
                            "Todorov 2014). The model needs control inputs and a cost, for example:");
         ImGui::TextUnformatted("    control u in [-2, 2]\n    cost running = 1e-5*u^2\n    cost final = (th - pi)^2 + w^2\n"
                                "    horizon T = 6, dt = 0.01");
-        ImGui::TextWrapped("The examples pendulum_swingup, double_pendulum_swingup and pendulum_mpc are set up this way.");
+        ImGui::TextWrapped("The examples pendulum_swingup, double_pendulum_swingup, pendulum_mpc and pendulum_adaptive are set up this way.");
         return;
     }
     if (ImGui::BeginTabBar("optviews")) {

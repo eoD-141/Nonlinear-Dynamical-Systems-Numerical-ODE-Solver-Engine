@@ -10,6 +10,7 @@
 /// applies to any program made of differentiable elementary operations (Baydin, Pearlmutter,
 /// Radul & Siskind, "Automatic differentiation in machine learning: a survey", arXiv:1502.05767).
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -102,9 +103,16 @@ class Model {
 public:
     /// Compile model source. `param_overrides` replace the values given in the source
     /// (an override for an undeclared parameter is an error). Throws CompileError.
-    static Model compile(std::string_view src, const std::map<std::string, double>& param_overrides = {}) {
+    ///
+    /// Parameters named in `free` are not folded into constants but stay variables (v0.7, for
+    /// parameter estimation): eval() reads them from u, after the controls, so u must then point to
+    /// num_controls() + free.size() values. Other parameters, limits, the horizon and initial
+    /// values must not depend on them.
+    static Model compile(std::string_view src, const std::map<std::string, double>& param_overrides = {},
+                         const std::vector<std::string>& free = {}) {
         Model m;
         m.source_ = std::string(src);
+        m.free_ = free;
         const Program prog = parse(src);
         m.build(prog, param_overrides);
         return m;
@@ -203,7 +211,7 @@ private:
     }
 
     // ---- compilation ------------------------------------------------------------------
-    enum class Sym { State, Param, Let, Time, Pi, Control };
+    enum class Sym { State, Param, Let, Time, Pi, Control, Free };
 
     struct Resolved {
         Sym kind;
@@ -251,7 +259,11 @@ private:
         for (const auto& a : p.params) {
             double v = 0.0;
             if (const_eval(p, a.expr, sym, v, errs, "a parameter value")) {
-                if (declare(a.name, a.pos, {Sym::Param, param_values_.size()}, "parameter")) {
+                const auto fr = std::find(free_.begin(), free_.end(), a.name);
+                const Resolved res = fr == free_.end()
+                                         ? Resolved{Sym::Param, param_values_.size()}
+                                         : Resolved{Sym::Free, controls_.size() + static_cast<std::size_t>(fr - free_.begin())};
+                if (declare(a.name, a.pos, res, "parameter")) {
                     param_names_.push_back(a.name);
                     param_values_.push_back(v);
                 }
@@ -270,6 +282,9 @@ private:
             for (const auto& n : param_names_) found = found || n == name;
             if (!found) err({1, 1}, "override for unknown parameter '" + name + "'");
         }
+        for (const auto& name : free_)
+            if (std::find(param_names_.begin(), param_names_.end(), name) == param_names_.end())
+                err({1, 1}, "unknown parameter '" + name + "'");
 
         // control limits: constant expressions (params, pi)
         u_lo_.assign(controls_.size(), -std::numeric_limits<double>::infinity());
@@ -491,6 +506,9 @@ private:
             if (it == sym.end()) {
                 errs.push_back({n.pos, "unknown name '" + n.name + "' in " + what + " (parameters must be defined before use)", false});
                 ok = false;
+            } else if (it->second.kind == Sym::Free) {
+                errs.push_back({n.pos, std::string(what) + " cannot depend on '" + n.name + "', which is estimated online", false});
+                ok = false;
             } else if (it->second.kind != Sym::Param && it->second.kind != Sym::Pi) {   // states, controls, lets, t
                 errs.push_back({n.pos, std::string(what) + " must be a constant; '" + n.name + "' is not a parameter", false});
                 ok = false;
@@ -514,7 +532,7 @@ private:
             case Node::Var: {
                 const auto& r = sym.at(n.name);
                 if (r.kind == Sym::State) push({Op::State, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
-                else if (r.kind == Sym::Control) push({Op::Control, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
+                else if (r.kind == Sym::Control || r.kind == Sym::Free) push({Op::Control, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
                 else if (r.kind == Sym::Time) push({Op::Time}, depth, maxd, +1);
                 else push({Op::Let, Fn::Sin, static_cast<std::uint32_t>(r.idx), 0.0}, depth, maxd, +1);
                 return;
@@ -559,6 +577,7 @@ private:
     std::string source_;
     std::vector<std::string> states_;
     std::vector<std::string> param_names_;
+    std::vector<std::string> free_;           ///< parameters kept as variables (v0.7)
     std::vector<double> param_values_;
     std::vector<double> x0_;
     std::vector<Diagnostic> warnings_;

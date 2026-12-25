@@ -170,3 +170,148 @@ TEST_CASE("run_mpc: validation and cancel", "[mpc][runtime]") {
     CHECK(r.error.empty());
     CHECK(r.u.size() == 100);
 }
+
+// ---------------------------------------------------------------- sensors and estimation (v0.7)
+namespace {
+Model adaptive(const std::map<std::string, double>& params = {}) {
+    return Model::compile(nds::expr::find_preset("pendulum_adaptive")->source, params);
+}
+
+nds::RuntimeMpcConfig adaptive_config(double t1) {
+    auto c = until(t1);
+    c.noise = {0.002, 0.02};
+    c.estimate = {{"m", 0.2, 0.5, 2.0}, {"d", 0.3, -1.0, 1.0}};
+    return c;
+}
+} // namespace
+
+TEST_CASE("Model: free parameters stay variables", "[expr][estimator]") {
+    using D = nds::Dual<double>;
+    const char* src = "param k = 2, m = 4, c = 3\ncontrol u\nlet a = u/m^2\nx' = v\nv' = -k*x/m + a*c + m\n";
+    const Model fixed = Model::compile(src);
+    const Model free = Model::compile(src, {}, {"m", "k"});
+    CHECK(free.num_controls() == 1);
+    CHECK(free.param_values() == fixed.param_values());
+    const double x[2] = {0.7, -0.2}, u[1] = {1.5}, up[3] = {1.5, 4.0, 2.0};
+    double a[2], b[2];
+    fixed.eval(0.0, x, u, a);
+    free.eval(0.0, x, up, b);
+    CHECK(a[0] == b[0]);
+    CHECK_THAT(b[1], WithinRel(a[1], 1e-15));
+    // derivative with respect to m: k x / m^2 - 2 u c / m^3 + 1
+    const D xd[2] = {D(0.7), D(-0.2)}, upd[3] = {D(1.5), D(4.0, 1.0), D(2.0)};
+    D dx[2];
+    free.eval(0.0, xd, upd, dx);
+    CHECK_THAT(dx[1].d, WithinRel(2.0 * 0.7 / 16.0 - 2.0 * 1.5 * 3.0 / 64.0 + 1.0, 1e-14));
+
+    const auto message = [](const std::string& s, const std::vector<std::string>& names) -> std::string {
+        try { Model::compile(s, {}, names); } catch (const nds::expr::CompileError& e) { return e.what(); }
+        return {};
+    };
+    CHECK(message("param m = 1\nx' = m", {"q"}).find("unknown parameter 'q'") != std::string::npos);
+    CHECK(message("param m = 1, w = 2*m\nx' = w", {"m"}).find("estimated online") != std::string::npos);
+    CHECK(message("param m = 1\ncontrol u in [-m, m]\nx' = u", {"m"}).find("estimated online") != std::string::npos);
+    CHECK(message("param m = 1\nx' = m\ninit x = m", {"m"}).find("estimated online") != std::string::npos);
+}
+
+TEST_CASE("pendulum_adaptive: nominal values give pendulum_mpc", "[mpc][runtime][presets]") {
+    const auto a = nds::run_mpc(adaptive(), adaptive(), until(7.0)), b = nds::run_mpc(pendulum(), pendulum(), until(7.0));
+    REQUIRE(a.success);
+    CHECK(a.x_est.empty());
+    CHECK(a.nis.empty());
+    CHECK_THAT(upright_from(a), WithinAbs(upright_from(b), 0.011));
+}
+
+TEST_CASE("run_mpc: learns mass and bias of a typed-in pendulum", "[mpc][runtime][estimator]") {
+    const auto c = adaptive_config(12.0);
+    const auto r = nds::run_mpc(adaptive(), adaptive({{"m", 1.1}, {"d", 0.2}}), c);
+    REQUIRE(r.error.empty());
+    REQUIRE(r.success);
+    CHECK(r.fallbacks == 0);
+    CHECK(r.jumps == 0);
+    REQUIRE(r.p_est.size() == 1200 * 2);
+    REQUIRE(r.p_sd.size() == 1200 * 2);
+    REQUIRE(r.x_est.size() == 1200 * 2);
+    CHECK(r.estimated == std::vector<std::string>{"m", "d"});
+    CHECK_THAT(r.p_est[2 * 500], WithinAbs(1.1, 0.02));
+    CHECK_THAT(r.p_est[2 * 500 + 1], WithinAbs(0.2, 0.03));
+    CHECK(upright_from(r) > 6.0);
+    CHECK(upright_from(r) < 12.0);
+    double nis = 0.0;
+    for (double v : r.nis) nis += v / 1200.0;
+    CHECK_THAT(nis, WithinAbs(2.0, 5.0 * 2.0 / std::sqrt(1200.0)));   // 2 sensors; variance 4 per step
+
+    // the same measurements and controls through the hand-written model give the same estimates
+    nds::opt::EstimatorOptions<2, 2> eo;
+    eo.p0 = {1.0, 0.0};
+    eo.p_sd = {0.2, 0.3};
+    eo.p_rate = {0.01, 0.015};
+    eo.p_min = {0.5, -1.0};
+    eo.p_max = {2.0, 1.0};
+    eo.x_sd = eo.y_sd = {0.002, 0.02};
+    eo.x_rate = {1e-4, 1e-3};
+    nds::opt::Estimator<2, 1, 2, nds::systems::PendulumMassBias> est({}, r.h, eo);
+    nds::opt::NoisySensor<2> sensor({0.002, 0.02}, 1);
+    double worst = 0.0;
+    nds::Vec<double, 1> u{0.0};
+    for (std::size_t k = 0; k < 1200; ++k) {
+        est.update(r.t[k], sensor({r.x[2 * k], r.x[2 * k + 1]}), u);
+        for (std::size_t i = 0; i < 2; ++i) {
+            worst = std::max(worst, std::abs(est.p()[i] - r.p_est[2 * k + i]));
+            worst = std::max(worst, std::abs(est.x()[i] - r.x_est[2 * k + i]));
+        }
+        u[0] = r.u[k];
+    }
+    CHECK(worst < 1e-9);
+}
+
+TEST_CASE("run_mpc: sensors", "[mpc][runtime][estimator]") {
+    const Model m = adaptive();
+    auto c = until(3.0);
+    const auto exact = nds::run_mpc(m, m, c);
+    c.noise = {0.0, 0.0};
+    CHECK(nds::run_mpc(m, m, c).x == exact.x);
+    c.noise = {0.002, 0.02};
+    const auto a = nds::run_mpc(m, m, c), b = nds::run_mpc(m, m, c);
+    CHECK(a.x == b.x);
+    CHECK(a.x != exact.x);
+    CHECK(a.x_est.empty());
+    c.seed = 2;
+    CHECK(nds::run_mpc(m, m, c).x != a.x);
+
+    // naming all states turns the filter on, which follows the motion more closely than the sensors
+    c.measured = {true, true};
+    const auto f = nds::run_mpc(m, m, c);
+    REQUIRE(f.x_est.size() == 600);
+    double sq = 0.0;
+    for (std::size_t k = 100; k < 300; ++k) sq += std::pow(f.x_est[2 * k + 1] - f.x[2 * k + 1], 2) / 200.0;
+    CHECK(std::sqrt(sq) < 0.01);   // the sensor has 0.02
+
+    // angle only: the filter supplies the angular velocity
+    c.measured = {true, false};
+    const auto r = nds::run_mpc(m, m, c);
+    REQUIRE(r.success);
+    CHECK(r.estimated.empty());
+    CHECK(r.p_est.empty());
+    REQUIRE(r.x_est.size() == 600);
+    for (std::size_t k = 50; k < 300; ++k) CHECK_THAT(r.x_est[2 * k + 1], WithinAbs(r.x[2 * k + 1], 0.05));
+}
+
+TEST_CASE("run_mpc: sensor and estimation settings are checked", "[mpc][runtime][estimator]") {
+    const Model m = adaptive();
+    const auto error = [&](auto change) {
+        auto c = adaptive_config(1.0);
+        change(c);
+        return nds::run_mpc(m, m, c).error;
+    };
+    using C = nds::RuntimeMpcConfig;
+    CHECK(error([](C& c) { c.noise = {0.1}; }).find("one entry per state") != std::string::npos);
+    CHECK(error([](C& c) { c.noise = {0.1, -1.0}; }).find("negative") != std::string::npos);
+    CHECK(error([](C& c) { c.measured = {false, false}; }).find("at least one state") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate[0].param = "zz"; }).find("no such parameter") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate[1].param = "m"; }).find("twice") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate[0].sd = 0.0; }).find("positive") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate[0].lo = 1.05; }).find("enclose") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate[0] = {"umax", 0.1, 1.0, 3.0}; }).find("estimated online") != std::string::npos);
+    CHECK(error([](C& c) { c.estimate.resize(5); }).find("at most 4") != std::string::npos);
+}

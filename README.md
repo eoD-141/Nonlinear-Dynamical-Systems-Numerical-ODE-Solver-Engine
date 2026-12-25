@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. Small Python scripts plot the CSV output.
 
-**Version 0.7.0** adds **online estimation** (`opt/estimator.hpp`): an extended Kalman filter learns an unknown mass or torque bias from noisy sensors while the controller runs, and MPC plans with the current estimate. With 10 % more mass than it was told, the pendulum is now upright after 6.6 s instead of 11.1 s, as fast as if the mass had been known. Version 0.6.0 added **model-predictive control** (`opt/mpc.hpp`): iLQR is re-solved from the measured state at every 10 ms control step, warm-started with the previous plan and its feedback gains, with a fixed end time or a moving horizon and a terminal cost from the discrete Riccati equation. A closed-loop simulator runs the controller against a plant that may differ from its model. A pendulum 10 % heavier than the controller's model, on which the v0.5 plan failed, now swings up and stays up when it is given enough time. Version 0.5.0 added **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.7.0** adds **online estimation** (`opt/estimator.hpp`): an extended Kalman filter learns an unknown mass or torque bias from noisy sensors while the controller runs, and MPC plans with the current estimate. With 10 % more mass than it was told, the pendulum is now upright after 6.6 s instead of 11.1 s, as fast as if the mass had been known. It also works on models typed into NDS Studio and `nds_run`. Version 0.6.0 added **model-predictive control** (`opt/mpc.hpp`): iLQR is re-solved from the measured state at every 10 ms control step, warm-started with the previous plan and its feedback gains, with a fixed end time or a moving horizon and a terminal cost from the discrete Riccati equation. A closed-loop simulator runs the controller against a plant that may differ from its model. A pendulum 10 % heavier than the controller's model, on which the v0.5 plan failed, now swings up and stays up when it is given enough time. Version 0.5.0 added **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -16,9 +16,9 @@ For why the solvers, tolerances and step controllers are built this way, see the
 | `eigen.hpp`: Hessenberg reduction + Francis double-shift QR eigenvalues | v0.2.0 |
 | `stability.hpp`: Newton equilibrium finder, eigenvalue classification, OpenMP multi-start | v0.2.0 |
 | `systems.hpp`: Lorenz, Van der Pol, Kepler, simple pendulum, double pendulum (canonical and Lagrangian), forced Duffing; torque-driven pendulum, double pendulum and acrobot | v0.1.0 / v0.2.0 / v0.4.0 / v0.5.0 |
-| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 12 example models; `control`, `cost` and `horizon` statements (v0.5) | v0.3.0 / v0.4.0 / v0.5.0 / v0.6.0 |
+| `expr/parser.hpp`, `expr/model.hpp`, `expr/presets.hpp`: model language, compiled tape evaluated with `double` or `Dual`, 13 example models; `control`, `cost` and `horizon` statements (v0.5) | v0.3.0 / v0.4.0 / v0.5.0 / v0.6.0 / v0.7.0 |
 | `runtime.hpp`: run any solver on a compiled model of 1 to 12 states, with progress and cancel | v0.3.0 |
-| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot); `--ilqr` and the Optimise tab (v0.5), `--mpc` and the closed-loop view (v0.6) | v0.3.0 / v0.5.0 / v0.6.0 |
+| `apps/nds_run`: command-line runner; `apps/studio`: NDS Studio GUI (Dear ImGui + ImPlot); `--ilqr` and the Optimise tab (v0.5), `--mpc` and the closed-loop view (v0.6), estimation in both (v0.7) | v0.3.0 / v0.5.0 / v0.6.0 / v0.7.0 |
 | `chaos/lyapunov.hpp`: Lyapunov spectrum (discrete QR, Gram–Schmidt twice), batch-means standard error, Kaplan–Yorke dimension | v0.4.0 |
 | `chaos/poincare.hpp`: Poincaré sections (plane, maxima, minima, stroboscopic) with Hénon's crossing step | v0.4.0 |
 | `chaos/bifurcation.hpp`: OpenMP parameter sweeps, deterministic for any thread count | v0.4.0 |
@@ -251,7 +251,7 @@ The benchmark also recomputes the terminal cost and the LQR law when the mass es
 
 ---
 
-## NDS Studio (v0.3, chaos tabs v0.4, Optimise tab v0.5, closed loop v0.6)
+## NDS Studio (v0.3, chaos tabs v0.4, Optimise tab v0.5, closed loop v0.6, estimation v0.7)
 
 ![NDS Studio: Lorenz phase portrait](docs/images/studio-lorenz-phase.png)
 
@@ -307,6 +307,14 @@ The plots show the motion with the plan that was in force at the cursor (grey), 
 
 A moving horizon needs a running cost on the states (see the [MPC section](#model-predictive-control-v06-1)). The two swing-up examples have none, so use them with a shrinking horizon. The library adds no terminal cost to typed-in models: `pendulum_mpc` has the Riccati solution for its default parameters written into `cost final`, and it does not follow if you change them.
 
+### Sensors and online estimation in Studio (v0.7)
+
+![NDS Studio: the controller learns the mass and a torque bias](docs/images/studio-pendulum-adaptive.png)
+
+The closed-loop view also has **Sensors** (which states are measured, and with how much noise) and **Estimate** (up to 4 parameters that the controller learns while it runs). Pick `pendulum_adaptive` and press **Simulate**: the plant is 10 % heavier than the model and has a constant extra torque of 0.2 N·m, and neither is known to the controller. Each estimated parameter gets a plot with the estimate, its ±2 standard deviation band and the plant's value. The last plot is the normalised innovation squared: values that stay large mean that the model does not explain the measurements.
+
+The band of the mass widens again once the pendulum balances, because the mass is then invisible (see [Online estimation](#online-estimation-v07)).
+
 ### The model language
 ```
 # Lorenz (1963)
@@ -352,10 +360,36 @@ nds_run --preset double_pendulum_swingup --ilqr --clamp           # naive clampi
 nds_run --preset pendulum_mpc --mpc --out mpc.csv                 # model and plant agree
 nds_run --preset pendulum_mpc --mpc --plant m=1.1 --t1 30 --kick 15:w=0.3   # heavier plant, kicked at t = 15
 nds_run --preset double_pendulum_swingup --mpc --shrinking --plant m2=1.1   # fixed end time
+# v0.7 noisy sensors and online estimation: the mass and a torque bias are unknown to the controller
+nds_run --preset pendulum_adaptive --mpc --plant m=1.1 --plant d=0.2 --noise th=0.002 --noise w=0.02 \
+        --estimate m=0.2:0.5:2 --estimate d=0.3:-1:1 --out adaptive.csv
 ```
 Other iLQR flags: `--dt H`, `--max-iter N` (default 1000), `--no-limits`, `--random-init SEED` (initial controls uniform within the limits). `--check` also lists the controls, costs and horizon.
 
 MPC flags: `--plant NAME=VALUE` and `--kick T:STATE=DELTA` (both repeatable), `--mpc-iters N` (iLQR iterations per solve, default 1), `--replan N` (steps between solves, default 1) and `--shrinking`; `--horizon`, `--dt`, `--no-limits` and `--max-iter` (first solve) work as for `--ilqr`. The run ends at `--t1` (20 s for `pendulum_mpc`), or at the end of the horizon with `--shrinking`. If the plant's own control limits differ, its actuators saturate at those. The CSV has the plan cost, iterations, solve time and a fallback flag for every step.
+
+Estimation flags, with `--mpc`:
+- `--noise STATE=SD` adds Gaussian sensor noise, and `--seed N` picks the random sequence.
+- `--estimate NAME=SD:MIN:MAX[:RATE]` learns a parameter, starting from the model's value: SD is the uncertainty of that value, MIN and MAX bound the estimate, and RATE says how fast the parameter may change per √s (default SD/20). At most 4.
+- `--measure STATE` names a measured state (repeatable) and turns on the Kalman filter, which supplies the others.
+
+Without `--estimate` and `--measure` there is no filter, and the controller uses the raw measurements. The filter is told the sensor noise. It assumes a model error of 5 % of the noise per √s, at least 10⁻⁴ (my choice, equal to the benchmark's settings for the pendulum). The CSV then also has the filtered states, the estimates with their standard deviations, and the normalised innovation squared (`nis`).
+
+A torque bias needs no new syntax: `param d = 0`, `u + d` in the equation and `(u + d)^2` in the cost. A parameter cannot be estimated if other `param` lines, control limits, the horizon or initial values depend on it; the error message says so.
+
+`pendulum_adaptive` with the options above, 20 noise seeds, GCC 13.3 (median [range]; the angle error is the mean of the last 5 s):
+
+| controller | upright at (s) | angle error (rad) | estimates at 5 s |
+|---|---|---|---|
+| nothing estimated, raw sensors | 8.36 [8.28, 12.86] | 0.0228 | |
+| mass and bias estimated | **6.66** [6.51, 11.29] | −0.0002 | m 1.101 [1.098, 1.103], d 0.201 [0.187, 0.207] |
+| the same, only the angle measured | 8.23 [6.51, 8.80] | 0.0001 | m 1.101 [1.095, 1.104], d 0.198 [0.187, 0.208] |
+| true values known, with the filter | 6.46 [6.45, 6.48] | 0.0000 | |
+| true values known, raw sensors | 10.66 [6.45, 11.18] | −0.0003 | |
+
+All 100 runs end upright. The first two rows and the fourth agree with R3 of the [compiled benchmark](#benchmark-mpc_adaptive-v07) (8.36, 6.67 and 6.46 s). Filter update and recompilation of the model take about 0.03 ms per step together, against 1.4 to 1.6 ms for the solve.
+
+MSVC 19.44 on an i7-12700H gives the same values for the first two rows (20 seeds each). In the run with seed 1, filter and recompilation take 0.026 ms per step there, against 1.5 ms for the solve (medians).
 
 With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves are slower: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
 
@@ -626,6 +660,12 @@ Online estimation checks (v0.7), in `test_estimator.cpp`:
 - **Safeguards.** A 1.5 rad/s kick trips the gate and leaves the parameters unchanged in that step; estimates never leave their bounds; an unmeasured state may be NaN.
 - **Closed loop.** A 0.2 N·m bias leaves the nominal controller 0.0208 rad off upright, as calculated by hand, and the adaptive one less than 1e-4 rad (exact sensors). A pendulum 10 % heavier is upright by 7.5 s.
 - **Unchanged v0.6.** Handing MPC the same problem again at every step gives identical results.
+
+Estimation on typed-in models (v0.7), in `test_runtime_mpc.cpp`:
+- **Free parameters.** A model compiled with parameters kept as variables gives the same f (relative 1e-15) and the hand-derived ∂f/∂m (1e-14). Parameters that limits, initial values or other parameters depend on are refused.
+- **Same filter.** Mass and bias estimates of the typed-in pendulum agree with those of the compiled filter on the same data to 1e-9.
+- **Sensors.** Zero noise gives exactly the run without sensors; the same seed gives the same run; with the angle alone the filter supplies the angular velocity.
+- **Validation** of all settings.
 
 Closed-loop checks on typed-in models (v0.6), in `test_runtime_mpc.cpp`:
 - **Preset.** The running cost of `pendulum_mpc` equals the benchmark's to 1e-12 (relative) and its final cost equals the computed Riccati terminal cost to 1e-5 (it is written with 6 digits).
