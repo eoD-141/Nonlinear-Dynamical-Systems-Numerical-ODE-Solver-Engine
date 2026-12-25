@@ -612,6 +612,39 @@ The whole closed loop is computed on the worker thread and then replayed. Runnin
 
 ---
 
+## 10. v0.7.0 additions: online estimation
+
+The plan, with sources and the decisions E1–E11, is `plans/v0.7.0-plan.md`. Measured values are from `mpc_adaptive` (GCC 13.3, `-O3`, 20 noise seeds); the README has the full tables.
+
+### ADR-41: Extended Kalman filter on state and parameters
+Least squares on the parameters alone needs accelerations, which noise spoils. Moving-horizon estimation would add a second optimisation problem per step. The filter needs one Jacobian of the RK4 map per step, which the library already computes exactly, and gives an uncertainty. One update takes 0.2 µs. Its weakness is that no convergence is guaranteed (Ljung 1979), so the behaviour is measured, not claimed.
+
+### ADR-42: A disturbance is just a parameter
+A torque bias enters the model as u + d. There is then one mechanism for masses, biases and anything else the model contains, and the user decides what is unknown. The price is that a wrong choice gives a wrong answer: with a bias present and only the mass estimated (R4), the mass runs to its bound.
+
+### ADR-43: The target control must follow the bias
+Balancing against a bias d needs u = −d. If the cost still asks for u = 0, it pulls away from the target even with a perfect estimate. The benchmark therefore moves `u_target` with the estimate, which is the role of the target selector in offset-free MPC (Rawlings, Mayne & Diehl 2022, Eq. 1.45).
+
+### ADR-44: Variance cap, bounds and gate
+The mass is invisible while the pendulum balances. With random-walk noise its variance would then grow without limit, so it is capped at the initial value; row and column are scaled together, which keeps the covariance positive semidefinite. The gate on the normalised innovation squared (30) separates kicks from model errors. Without it a 1.5 rad/s kick moves the mass estimate by 0.90 kg, with it by 0.026 kg. The threshold suits up to about 4 sensors; with 12 it would be exceeded by chance in 0.3 % of steps.
+
+### ADR-45: Sensors one at a time, Joseph form
+Independent sensor noise allows scalar updates in sequence: no matrix inverse, and any subset of the states can be measured. The Joseph form keeps the covariance symmetric and positive semidefinite by construction.
+
+### ADR-46: Own Gaussian noise
+The C++ standard leaves the algorithms of its distributions to the implementation ([rand.dist]), so `std::normal_distribution` may give other numbers with MSVC than with GCC. `NoisySensor` uses `std::mt19937_64` and a written-out Box–Muller transform.
+
+### ADR-47: `set_problem` instead of a new controller
+`MpcController` got one function that replaces model, cost and LQR law between steps. The old plan is kept as the warm start and rolled out on the new model. If it is not called, nothing changes: all 57 trajectories of `mpc_swing_up` are identical to those of v0.6. The Riccati equation is solved again only when the mass estimate has moved by 0.01 kg; that takes 18 µs, so doing it every step would also be affordable.
+
+### Deviations from the plan
+- The Riccati equation is solved from scratch, not from the previous P. Its convergence is linear, so a start that is 1 % off saves little.
+- Sensor noise is a separate class that the controller callback uses, not an option of `simulate_closed_loop`.
+- The planned tuning on the nominal pendulum was not needed: the first settings gave a consistent filter there.
+- R6 has 10 % more mass, so that the gate is tested together with a parameter that has something to learn.
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -657,3 +690,8 @@ Added for v0.5 (checked online for the v0.5 plan; see `plans/v0.5.0-plan.md` for
 Added for v0.6 (checked online for the v0.6 plan; see `plans/v0.6.0-plan.md` for page numbers):
 - J. B. Rawlings, D. Q. Mayne, M. M. Diehl, *Model Predictive Control: Theory, Computation, and Design*, 2nd ed., Nob Hill Publishing, 2022 printing.
 - D. Q. Mayne, J. B. Rawlings, C. V. Rao, P. O. M. Scokaert, *Automatica* 36(6), 789–814, 2000. doi:10.1016/S0005-1098(99)00214-9 (extracted summary only).
+
+Added for v0.7 (checked online for the v0.7 plan; see `plans/v0.7.0-plan.md` for page numbers and for what was read in full):
+- J. B. Rawlings, D. Q. Mayne, M. M. Diehl, as above: Eqs. 1.42–1.45, Lemma 1.8, §4.4.2, Table 4.2.
+- L. Ljung, *IEEE Trans. Automatic Control* 24(1), 36–50, 1979. doi:10.1109/TAC.1979.1101943 (summary of the abstract only).
+- C++20 working draft, [rand.dist]. https://timsong-cpp.github.io/cppwp/std20/rand.dist
