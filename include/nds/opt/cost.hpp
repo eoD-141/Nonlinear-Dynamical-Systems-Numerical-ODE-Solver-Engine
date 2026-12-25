@@ -106,23 +106,44 @@ private:
 /// z_k = Dual<Dual>(Dual(z_k, [k == j]), Dual([k == i], 0)) gives d.v = df/dz_i (outer) and
 /// d.d = d2f/dz_i dz_j. P (P + 1) / 2 sweeps; the gradient comes from the diagonal sweeps.
 /// `fn` is called as fn(const Vec<Dual<Dual<double>>, P>&) -> Dual<Dual<double>>.
-template <std::size_t P, class Fn>
-double value_grad_hess(const Fn& fn, const Vec<double, P>& z, Vec<double, P>& g, Mat<P, P>& H) {
+///
+/// `pattern` (v0.8) names the entries that can be non-zero: gradient(i) and hessian(i, j). The others
+/// are set to 0 without a sweep. The value is returned by the first sweep; if nothing is non-zero
+/// there is one sweep for it.
+template <std::size_t P, class Fn, class Pattern>
+double value_grad_hess(const Fn& fn, const Vec<double, P>& z, Vec<double, P>& g, Mat<P, P>& H, const Pattern& pattern) {
     using D1 = Dual<double>;
     using D2 = Dual<D1>;
     Vec<D2, P> zd;
     double value = 0.0;
+    bool have_value = false;
     for (std::size_t i = 0; i < P; ++i)
         for (std::size_t j = i; j < P; ++j) {
+            const bool last = i + 1 == P;   // (P - 1, P - 1) is the last sweep
+            if (!(pattern.hessian(i, j) || (i == j && pattern.gradient(i)) || (last && !have_value))) {
+                H[i][j] = H[j][i] = 0.0;
+                if (i == j) g[i] = 0.0;
+                continue;
+            }
             for (std::size_t k = 0; k < P; ++k)
                 zd[k] = D2(D1(z[k], k == j ? 1.0 : 0.0), D1(k == i ? 1.0 : 0.0, 0.0));
             const D2 r = fn(zd);
             H[i][j] = r.d.d;
             H[j][i] = r.d.d;
             if (i == j) g[i] = r.d.v;
-            if (i == 0 && j == 0) value = r.v.v;
+            if (!have_value) { value = r.v.v; have_value = true; }
         }
     return value;
+}
+
+/// The same with every entry computed.
+template <std::size_t P, class Fn>
+double value_grad_hess(const Fn& fn, const Vec<double, P>& z, Vec<double, P>& g, Mat<P, P>& H) {
+    struct Dense {
+        static constexpr bool gradient(std::size_t) { return true; }
+        static constexpr bool hessian(std::size_t, std::size_t) { return true; }
+    };
+    return value_grad_hess<P>(fn, z, g, H, Dense{});
 }
 
 /// Cost from two functors templated on the scalar type T:

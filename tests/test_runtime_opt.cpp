@@ -224,3 +224,88 @@ horizon T = 2, dt = 0.02
         for (std::size_t i = 0; i < 4; ++i) CHECK(std::abs(r.x[100 * 4 + i]) < 0.05);
     }
 }
+
+TEST_CASE("Costs and dynamics evaluate only the lets they use", "[opt][expr]") {
+    const char* head = "control u\nlet a = sin(x)\nlet b = a*u\nlet c = x - 1\nx' = b\ninit x = 0.3\n";
+    const Model m = Model::compile(std::string(head) + "cost running = c^2 + u^2\ncost final = c^2\n");
+    // the same model with the unused lets left out gives equally long tapes
+    const Model f = Model::compile("control u\nlet a = sin(x)\nlet b = a*u\nx' = b");
+    const Model l = Model::compile("control u\nlet c = x - 1\nx' = u\ncost running = c^2 + u^2\ncost final = c^2");
+    CHECK(m.tape_size() == f.tape_size());
+    CHECK(m.running_tape_size() == l.running_tape_size());
+    CHECK(m.final_tape_size() == l.final_tape_size());
+    const double x = 0.3, u = 0.7;
+    double d1 = 0.0, d2 = 0.0;
+    m.eval(0.0, &x, &u, &d1);
+    f.eval(0.0, &x, &u, &d2);
+    CHECK(d1 == d2);
+    CHECK(d1 == std::sin(0.3) * 0.7);
+    CHECK(m.eval_running_cost(0.0, &x, &u) == l.eval_running_cost(0.0, &x, &u));
+    CHECK(m.eval_final_cost(0.0, &x) == l.eval_final_cost(0.0, &x));
+    // a cost may use the dynamics' lets, also nested ones
+    const Model n = Model::compile(std::string(head) + "cost running = b^2");
+    CHECK_THAT(n.eval_running_cost(0.0, &x, &u), WithinRel(d1 * d1, 1e-15));
+}
+
+TEST_CASE("Hessian pattern: skipped entries are zero, the others equal the full Hessian", "[opt][expr]") {
+    using D2 = nds::Dual<nds::Dual<double>>;
+    constexpr std::size_t N = 3, M = 2, P = N + M;
+    const char* costs[] = {
+        "a^2 + 0.5*u^2",                          // separable
+        "a*b + c*u", "a/b + v", "(a + b)/2 + c/(1 + u^2)", "a*b*c*u*v",
+        "a^3 + b^-2 + c^1 + u^0", "(1 + a^2)^1.5 + b", "(1 + a^2)^(b*u)", "2^a + b^2.5",
+        "min(a^2, b*c) + max(u, v)", "min(a, b)*c", "atan2(a, b) + u*v",
+        "abs(a - b) + abs(c*u)", "sign(a)*b^2 + sign(u*v)", "sin(a + 2*b) + cos(c)*u",
+        "exp(a) + log(b) + sqrt(c) + tanh(u) + tan(v)", "sinh(a*b) + cosh(c) + asin(u/9) + acos(v/9) + atan(a)",
+        "p*q + a", "q^2 - r", "s*a + t*b", "3*a - 2*b", "7",
+    };
+    const nds::Vec<double, P> pts[] = {{0.7, 1.3, 0.4, -0.6, 0.9}, {1.1, 0.2, 2.3, 1.4, -0.8}};
+    for (const char* cost : costs) {
+        INFO(cost);
+        const Model m = Model::compile(std::string("control u, v\nlet p = a*b\nlet q = p + sin(c)\nlet r = u\nlet s = r - v\n"
+                                                   "a' = u\nb' = v\nc' = a\ncost running = ") + cost);
+        const auto& pat = m.running_cost_pattern();
+        for (const auto& z : pts) {
+            const auto fn = [&](const nds::Vec<D2, P>& zd) { return m.eval_running_cost(0.4, zd.data(), zd.data() + N); };
+            nds::Vec<double, P> g{}, gp{};
+            nds::Mat<P, P> H{}, Hp{};
+            gp.fill(99.0);
+            for (auto& row : Hp) row.fill(99.0);
+            const double v = nds::opt::value_grad_hess<P>(fn, z, g, H);
+            const double vp = nds::opt::value_grad_hess<P>(fn, z, gp, Hp, pat);
+            CHECK(v == vp);
+            CHECK(v == m.eval_running_cost(0.4, z.data(), z.data() + N));
+            for (std::size_t i = 0; i < P; ++i) {
+                CHECK(g[i] == gp[i]);
+                if (!pat.gradient(i)) CHECK(g[i] == 0.0);
+                for (std::size_t j = 0; j < P; ++j) {
+                    CHECK(H[i][j] == Hp[i][j]);
+                    CHECK(pat.hessian(i, j) == pat.hessian(j, i));
+                    if (!pat.hessian(i, j)) CHECK(H[i][j] == 0.0);
+                }
+            }
+        }
+    }
+    const auto pairs = [](const char* src) {
+        const Model m = Model::compile(src);
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < 16; ++i)
+            for (std::size_t j = i; j < 16; ++j) n += m.running_cost_pattern().hessian(i, j) ? 1U : 0U;
+        return n;
+    };
+    CHECK(pairs(nds::expr::find_preset("double_pendulum_swingup")->source.data()) == 2);   // of 21
+    CHECK(pairs(nds::expr::find_preset("pendulum_mpc")->source.data()) == 3);              // of 6
+}
+
+TEST_CASE("A cost with an infinite derivative does not spoil the entries it does not touch", "[opt][expr]") {
+    // d sqrt(x)/dx is infinite at 0. A full sweep turns 0 * inf into NaN in the entries of the other
+    // variables; the pattern leaves those at 0 (a deliberate difference from v0.7).
+    const Model m = Model::compile("control u\nx' = u\ny' = x\ncost running = sqrt(x) + u^2");
+    const nds::RuntimeCost<2, 1> c{&m, 1.0, 0.0};
+    nds::opt::RunningDerivs<2, 1> d;
+    c.running_derivs(0, 0.0, {0.0, 1.0}, {2.0}, d);
+    CHECK_FALSE(std::isfinite(d.lx[0]));
+    CHECK(d.lxx[0][1] == 0.0);
+    CHECK(d.lxx[1][1] == 0.0);
+    CHECK(d.lux[0][0] == 0.0);
+}

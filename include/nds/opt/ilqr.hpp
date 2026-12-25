@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,9 @@ struct IlqrIteration {
     double k_max = 0.0;           ///< max_k ||k_k||_inf
     std::size_t backward_restarts = 0;
     double ms = 0.0;              ///< wall time of the iteration
+    double derivs_ms = 0.0;       ///< of which: linearisation and cost derivatives (v0.8)
+    double backward_ms = 0.0;     ///< of which: backward pass with its restarts
+    double search_ms = 0.0;       ///< of which: forward passes of the line search
 };
 
 /// Solver settings. mu_min and delta0 are from Tassa et al. 2012, Sec. III-F; the rest are
@@ -101,6 +105,14 @@ struct IlqrOptions {
     std::function<void(const IlqrIteration&)> on_iteration;   ///< called after every iteration (v0.5 Studio)
 };
 
+
+/// The rollout of the initial controls, if the caller has already done it (v0.8): what rollout()
+/// gives for x0 and u_init on the same model, cost and time grid. u_init must be inside the limits.
+template <std::size_t N>
+struct InitialRollout {
+    std::vector<State<N>> x;   ///< K + 1 states
+    double cost = 0.0;
+};
 
 template <std::size_t N, std::size_t M>
 struct IlqrResult {
@@ -187,12 +199,16 @@ std::vector<Vec<double, M>> cost_gradient(const F& f, const Cost& cost, const St
 
 /// Run iLQR from the initial control sequence u_init (its length sets the horizon K).
 /// Time step h, start time t0. Controls outside the limits are projected first.
+/// `initial` saves the first rollout if the caller has it.
 template <std::size_t N, std::size_t M, class F, class Cost>
     requires ControlledRhs<F, N, M>
 IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vector<Vec<double, M>> u_init,
                       double h, const ControlLimits<M>& limits = {}, const IlqrOptions& opt = {},
-                      double t0 = 0.0) {
+                      double t0 = 0.0, std::optional<InitialRollout<N>> initial = std::nullopt) {
     using clock = std::chrono::steady_clock;
+    const auto ms_between = [](clock::time_point a, clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
     IlqrResult<N, M> res;
     res.h = h;
     res.t0 = t0;
@@ -208,8 +224,14 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
     std::vector<State<N>> x, x_new;
     const ZohMethod zm = opt.discretization;
     const std::size_t evals_per_step = zm == ZohMethod::RK4 ? 4 : 1;
-    double J = rollout<N, M>(f, cost, x0, u, t0, h, x, zm);
-    res.f_evals += evals_per_step * K;
+    double J = 0.0;
+    if (initial && initial->x.size() == K + 1) {
+        x = std::move(initial->x);
+        J = initial->cost;
+    } else {
+        J = rollout<N, M>(f, cost, x0, u, t0, h, x, zm);
+        res.f_evals += evals_per_step * K;
+    }
     res.initial_cost = J;
     if (!std::isfinite(J)) {
         res.stop_reason = "initial rollout is not finite";
@@ -255,6 +277,8 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             res.dual_sweeps += K * (N + M);
             need_derivs = false;
         }
+        const auto t_derivs = clock::now();
+        log.derivs_ms = ms_between(t_start, t_derivs);
 
         // ---- backward pass, restarted with larger mu on failure -----------------------
         double dV1 = 0.0, dV2 = 0.0;
@@ -347,12 +371,14 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             increase_mu();
             if (mu > opt.mu_max) break;
         }
+        const auto t_backward = clock::now();
+        log.backward_ms = ms_between(t_derivs, t_backward);
         log.mu = mu;
         res.gains_valid = backward_ok;
         if (!backward_ok) {
             res.stop_reason = "mu > mu_max (backward pass)";
             log.cost = J;
-            log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
+            log.ms = ms_between(t_start, clock::now());
             res.history.push_back(log);
             if (opt.on_iteration) opt.on_iteration(log);
             break;
@@ -366,7 +392,7 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             res.stop_reason = "step tol";
             res.success = true;
             log.cost = J;
-            log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
+            log.ms = ms_between(t_start, clock::now());
             res.history.push_back(log);
             if (opt.on_iteration) opt.on_iteration(log);
             break;
@@ -410,6 +436,8 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             }
         }
 
+        log.search_ms = ms_between(t_backward, clock::now());
+
         if (accepted) {
             const double rel = (J - J_new) / std::max(std::abs(J), 1e-300);
             std::swap(x, x_new);
@@ -419,14 +447,14 @@ IlqrResult<N, M> ilqr(const F& f, const Cost& cost, const State<N>& x0, std::vec
             ++res.iterations;
             decrease_mu();
             log.cost = J;
-            log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
+            log.ms = ms_between(t_start, clock::now());
             res.history.push_back(log);
             if (opt.on_iteration) opt.on_iteration(log);
             if (rel < opt.tol_rel) { res.stop_reason = "rel tol"; res.success = true; break; }
         } else {
             increase_mu();
             log.cost = J;
-            log.ms = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
+            log.ms = ms_between(t_start, clock::now());
             res.history.push_back(log);
             if (opt.on_iteration) opt.on_iteration(log);
             if (mu > opt.mu_max) { res.stop_reason = "mu > mu_max (line search)"; break; }

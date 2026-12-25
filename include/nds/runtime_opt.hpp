@@ -89,7 +89,8 @@ struct RuntimeCost {
         Vec<double, N + M> g{};
         Mat<N + M, N + M> H{};
         const double v = opt::value_grad_hess<N + M>(
-            [&](const Vec<D2, N + M>& zd) { return model->eval_running_cost(t, zd.data(), zd.data() + N); }, z, g, H);
+            [&](const Vec<D2, N + M>& zd) { return model->eval_running_cost(t, zd.data(), zd.data() + N); }, z, g, H,
+            model->running_cost_pattern());
         d.l = h * v;
         for (std::size_t i = 0; i < N; ++i) {
             d.lx[i] = h * g[i];
@@ -105,7 +106,7 @@ struct RuntimeCost {
     void terminal_derivs(const State<N>& x, opt::TerminalDerivs<N>& d) const {
         using D2 = Dual<Dual<double>>;
         d.phi = opt::value_grad_hess<N>([&](const Vec<D2, N>& xd) { return model->eval_final_cost(t_final, xd.data()); },
-                                        x, d.px, d.pxx);
+                                        x, d.px, d.pxx, model->final_cost_pattern());
     }
 };
 
