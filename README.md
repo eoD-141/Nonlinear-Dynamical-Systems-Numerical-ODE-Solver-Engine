@@ -35,6 +35,14 @@ For why the solvers, tolerances and step controllers are built this way, see the
 
 ---
 
+## My role
+
+I directed this project: its code, its documentation and its decisions. I set the requirements and constraints, had the final say on the design, and am responsible for the result. My brief required a from-scratch C++20 engine and set its solvers, exact dual-number Jacobians, chaos tools and iLQR. I later added the GUI for typed-in equations. I approved the plan for each milestone before it was built, and I merged every pull request.
+
+Claude wrote the code and documentation under my direction and proposed some of the design choices. I made the final call on what went in. [AI_USE.md](AI_USE.md) has the details.
+
+---
+
 ## Building
 
 You need CMake ≥ 3.20 and a C++20 compiler. Tests download Catch2 v3.7.1 through `FetchContent`, so the first configure needs an internet connection. To build without tests, pass `-DNDS_BUILD_TESTS=OFF`.
@@ -375,7 +383,7 @@ Estimation flags, with `--mpc`:
 - `--estimate NAME=SD:MIN:MAX[:RATE]` learns a parameter, starting from the model's value: SD is the uncertainty of that value, MIN and MAX bound the estimate, and RATE says how fast the parameter may change per √s (default SD/20). At most 4.
 - `--measure STATE` names a measured state (repeatable) and turns on the Kalman filter, which supplies the others.
 
-Without `--estimate` and `--measure` there is no filter, and the controller uses the raw measurements. The filter is told the sensor noise. It assumes a model error of 5 % of the noise per √s, at least 10⁻⁴ (my choice, equal to the benchmark's settings for the pendulum). The CSV then also has the filtered states, the estimates with their standard deviations, and the normalised innovation squared (`nis`).
+Without `--estimate` and `--measure` there is no filter, and the controller uses the raw measurements. The filter is told the sensor noise. It assumes a model error of 5 % of the noise per √s, at least 10⁻⁴ (this project's choice, equal to the benchmark's settings for the pendulum). The CSV then also has the filtered states, the estimates with their standard deviations, and the normalised innovation squared (`nis`).
 
 A torque bias needs no new syntax: `param d = 0`, `u + d` in the equation and `(u + d)^2` in the cost. A parameter cannot be estimated if other `param` lines, control limits, the horizon or initial values depend on it; the error message says so.
 
@@ -720,7 +728,7 @@ Values are written with 17 significant digits so doubles round-trip exactly. `h`
 
 Command: `./energy_drift out`, then `python python/plot_v020.py out` for `energy_drift.png`. Same machine and caveat as above. The columns are the largest and the final relative energy error over the run, and the least-squares slope of that error against t ("drift per unit time"). Double pendulum: H₀ = 0 for this start, so errors are relative to E_ref = (m₁+m₂)gℓ₁ + m₂gℓ₂ = 29.43 instead.
 
-**Kepler**, e = 0.6, q₀ = (0.4, 0), p₀ = (0, 2), H₀ = −½, 1000 orbits (t = 2000π). These initial values follow the example in Hairer, Lubich & Wanner 2003, §1. I chose e = 0.6 myself because I could not read the paper's value in the copy I had.
+**Kepler**, e = 0.6, q₀ = (0.4, 0), p₀ = (0, 2), H₀ = −½, 1000 orbits (t = 2000π). These initial values follow the example in Hairer, Lubich & Wanner 2003, §1. The value e = 0.6 is this project's choice, because the paper's value was not readable in the copy used.
 
 | solver | steps | force/f evals | max dE | final dE | drift / t | wall (ms) |
 |---|---|---|---|---|---|---|
@@ -756,9 +764,9 @@ Command: `./energy_drift out`, then `python python/plot_v020.py out` for `energy
 
 What the runs show:
 - **No secular drift for the symplectic methods.** Their energy error oscillates and the final value is at or below the maximum. On the pendulum, Verlet's error ends at 3.0e-07 after peaking at 1.6e-03, and its fitted drift is 5 orders of magnitude smaller than RK4's. For every non-symplectic run, the final error is essentially the maximum: the error only grows.
-- **Order still matters over these horizons.** At the same step, a 4th-order non-symplectic method can beat a 2nd-order symplectic one on absolute error. On the double pendulum over t = 1000, RK4 (2.1e-08) is ahead of implicit midpoint (2.7e-05). The symplectic advantage is that the error does not accumulate. RK4's error grows with t, so the comparison should eventually flip on long enough runs, but I have not run long enough to observe the crossover. At equal order, Gauss–Legendre 4 beats RK4 by about 80× on the double pendulum and about 1700× on Kepler. It costs about 9× (double pendulum) to 21× (Kepler) the wall time of RK4.
+- **Order still matters over these horizons.** At the same step, a 4th-order non-symplectic method can beat a 2nd-order symplectic one on absolute error. On the double pendulum over t = 1000, RK4 (2.1e-08) is ahead of implicit midpoint (2.7e-05). The symplectic advantage is that the error does not accumulate. RK4's error grows with t, so the comparison should eventually flip on long enough runs, but no run here was long enough to observe the crossover. At equal order, Gauss–Legendre 4 beats RK4 by about 80× on the double pendulum and about 1700× on Kepler. It costs about 9× (double pendulum) to 21× (Kepler) the wall time of RK4.
 - **Kepler, implicit midpoint.** The final error equals the maximum (8.4e-04), but the fitted drift is −1.3e-11 per unit time. The error stays on a plateau set by the pericentre passages and does not grow.
-- **Loose Newton tolerance.** Stopping Newton at 1e-8 instead of round-off made no visible difference to the double pendulum energy over t = 1000. The error is dominated by the h² term at this step. I have not tested longer runs or larger tolerances.
+- **Loose Newton tolerance.** Stopping Newton at 1e-8 instead of round-off made no visible difference to the double pendulum energy over t = 1000. The error is dominated by the h² term at this step. Longer runs and larger tolerances have not been tested.
 - **Adaptive non-symplectic methods.** DP45 and adaptive Crank–Nicolson show the steady growth expected of methods without structure preservation.
 
 ## Benchmark: `duffing_chaos` (v0.4)
@@ -775,7 +783,7 @@ The forced Duffing oscillator x'' + δx' + αx + βx³ = γ cos ωt with δ = 0.
 | max \|λ₁ + λ₂ + δ\| | 1.22e-11 | 1.22e-11 |
 | sign disagreements (periodic with λ₁ > 3 se, or aperiodic with λ₁ < −3 se) | 11 | 9 |
 
-All disagreements on both compilers are aperiodic-looking values with λ₁ < 0: none has a positive exponent on a periodic orbit. On GCC, 9 of the 11 have |λ₁| < 0.007, which points to slow convergence near a bifurcation. The other two, γ = 0.33413 (103 distinct points, λ₁ = −0.0465) and γ = 0.33874 (200 distinct points, λ₁ = −0.0437), look like long transients onto a periodic window; I have not checked that with longer runs. On MSVC, 8 of the 9 have |λ₁| < 0.006, and the other is γ = 0.33629 (83 distinct points, λ₁ = −0.0265). At γ = 0.338 the sweep finds a period-4 orbit (4 points, λ₁ = −0.04999), and at γ = 0.35 a chaotic one (200 distinct points, λ₁ = 0.12393 on GCC and 0.12462 on MSVC).
+All disagreements on both compilers are aperiodic-looking values with λ₁ < 0: none has a positive exponent on a periodic orbit. On GCC, 9 of the 11 have |λ₁| < 0.007, which points to slow convergence near a bifurcation. The other two, γ = 0.33413 (103 distinct points, λ₁ = −0.0465) and γ = 0.33874 (200 distinct points, λ₁ = −0.0437), look like long transients onto a periodic window; that has not been checked with longer runs. On MSVC, 8 of the 9 have |λ₁| < 0.006, and the other is γ = 0.33629 (83 distinct points, λ₁ = −0.0265). At γ = 0.338 the sweep finds a period-4 orbit (4 points, λ₁ = −0.04999), and at γ = 0.35 a chaotic one (200 distinct points, λ₁ = 0.12393 on GCC and 0.12462 on MSVC).
 
 **2–3. Sections.** 10 000 strobe points each at γ = 0.338 (4 distinct points, 276 ms) and γ = 0.35 (10 000 distinct points, 280 ms) on GCC. MSVC finds the same numbers of distinct points, in 413 ms and 339 ms.
 
@@ -806,7 +814,7 @@ On the laptop the speedup flattens between 16 and 20 threads. Compiling the mode
 
 ## Benchmark: `swing_up` (v0.5)
 
-`./swing_up out` (about 1 s with GCC 13.3) solves seven swing-up problems from rest, hanging down, with all controls starting at zero and h = 0.01 s. The pendulum uses the parameters and cost of Li & Todorov (2004, Eqs. 33–35): m = l = 1, g = 9.8, damping μ = 0.01, r = 10⁻⁵, terminal cost ½(θ − π)² + ½θ̇². They do not state the horizon, the time step or the start states, so the horizons below are my choices and their Table 1 (5 iterations, 0.26 s for the pendulum) is not a target. The double pendulum and acrobot have unit masses and lengths, g = 9.81, R = 10⁻³I, Q_f = diag(100, 100, 10, 10).
+`./swing_up out` (about 1 s with GCC 13.3) solves seven swing-up problems from rest, hanging down, with all controls starting at zero and h = 0.01 s. The pendulum uses the parameters and cost of Li & Todorov (2004, Eqs. 33–35): m = l = 1, g = 9.8, damping μ = 0.01, r = 10⁻⁵, terminal cost ½(θ − π)² + ½θ̇². They do not state the horizon, the time step or the start states, so the horizons below are this project's choices and their Table 1 (5 iterations, 0.26 s for the pendulum) is not a target. The double pendulum and acrobot have unit masses and lengths, g = 9.81, R = 10⁻³I, Q_f = diag(100, 100, 10, 10).
 
 | case | problem | iterations | stop | cost J | end error | time | max \|u\| | on limit | DP45 gap |
 |---|---|---|---|---|---|---|---|---|---|
@@ -820,11 +828,11 @@ On the laptop the speedup flattens between 16 and 20 threads. Compiling the mode
 
 End error is the largest of |angle − π| (mod 2π) and |rate| at t = T. DP45 gap is the largest difference between the optimised RK4 trajectory and a DP45 re-simulation (rtol 10⁻¹⁰) of the same piecewise-constant controls. The table is from GCC 13.3 (`-O3`); wall times are single runs on a cloud container.
 
-**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run) gives the same iteration counts, costs and end errors for every pendulum case, and the same restart and tracking tables digit for digit. The double pendulum and acrobot differ slightly: D1 takes 344 iterations (GCC 341) and reaches the same cost 0.0143748 and end error 7.212e-4 (DP45 gap 8.25e-2 vs 8.22e-2). A1 takes 590 iterations (GCC 536) and reaches cost 0.0227378 (GCC 0.022738) with end error 6.487e-3 (GCC 6.505e-3). These two runs need hundreds of iterations, and I attribute the differences to rounding differences between the two compilers' builds growing over the iterations; I have not traced them further. Times on MSVC: P1 6.6 ms, P2 17.6 ms, D1 380 ms, A1 465 ms.
+**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run) gives the same iteration counts, costs and end errors for every pendulum case, and the same restart and tracking tables digit for digit. The double pendulum and acrobot differ slightly: D1 takes 344 iterations (GCC 341) and reaches the same cost 0.0143748 and end error 7.212e-4 (DP45 gap 8.25e-2 vs 8.22e-2). A1 takes 590 iterations (GCC 536) and reaches cost 0.0227378 (GCC 0.022738) with end error 6.487e-3 (GCC 6.505e-3). These two runs need hundreds of iterations, and the differences are attributed to rounding differences between the two compilers' builds growing over the iterations; they have not been traced further. Times on MSVC: P1 6.6 ms, P2 17.6 ms, D1 380 ms, A1 465 ms.
 
 What the table shows:
 - **Discretisation matters.** P1e optimises the Euler model just as well (lower J, small end error), but the real dynamics driven by those controls end 5.4 rad away. The RK4 plans stay within 10⁻⁶ of DP45 for the pendulum. For the double pendulum and acrobot the gap is 0.08 to 0.1 rad: near the upright position the system is unstable, so the RK4 error at h = 0.01 is amplified. In practice the feedback gains, not the open-loop plan, have to absorb this.
-- **Limits.** With |u| ≤ 2 N·m against mgl = 9.8 N·m the pendulum has to pump. In 4 s (P2s) iLQR from u = 0 stops in a local minimum short of upright, with the torque on its limit 99.8 % of the time; I have not established whether a 4 s swing-up is possible at all with this limit. With 6 s (P2) it swings up in three pumps. Naive clamping (P2c) on the same problem fails: the line search finds no acceptable step after 6 iterations and μ passes 10¹⁰, at J = 0.185. This agrees with Tassa et al. (2014), who report that clamping "barely converges".
+- **Limits.** With |u| ≤ 2 N·m against mgl = 9.8 N·m the pendulum has to pump. In 4 s (P2s) iLQR from u = 0 stops in a local minimum short of upright, with the torque on its limit 99.8 % of the time; it has not been established whether a 4 s swing-up is possible at all with this limit. With 6 s (P2) it swings up in three pumps. Naive clamping (P2c) on the same problem fails: the line search finds no acceptable step after 6 iterations and μ passes 10¹⁰, at J = 0.185. This agrees with Tassa et al. (2014), who report that clamping "barely converges".
 - **The acrobot was swung up** with the elbow torque alone, which the plan did not count on.
 
 **Random restarts** (P2, 10 runs, initial u_k uniform in [−2, 2], seed 2026): all 10 reach the same cost 8.70265e-5 with end errors 9.85e-5 to 9.91e-5, in 42 to 114 iterations. On this problem the result did not depend on the initial controls.
@@ -909,7 +917,7 @@ Every run ends upright and no run used the fallback. The heavier pendulum falls 
 | regularisation not carried over | 6.20 | 11.10 |
 
 - **The horizon must cover the swing-up.** Up to 2 s the controller pushes at full torque for the whole run and never pumps.
-- **More iterations per step did not help.** With the wrong mass, solving to convergence was slower to get upright than one iteration. I have not traced why.
+- **More iterations per step did not help.** With the wrong mass, solving to convergence was slower to get upright than one iteration. The reason has not been traced.
 - **The gains in the warm start are essential** under model error. Carrying the regularisation over made no difference in these runs.
 
 ![Horizon sweep](docs/images/mpc_sweeps.png)
@@ -926,7 +934,7 @@ Every run ends upright and no run used the fallback. The heavier pendulum falls 
 
 ## Benchmark: `mpc_adaptive` (v0.7)
 
-`./mpc_adaptive out` (4 min 20 s with GCC 13.3 on 4 cores, `--quick` for 4 noise seeds) uses the v0.6 receding-horizon controller, unchanged, and adds sensor noise: 0.002 rad and 0.02 rad/s (standard deviations, my choice, not from a datasheet). Four controllers get the same noise:
+`./mpc_adaptive out` (4 min 20 s with GCC 13.3 on 4 cores, `--quick` for 4 noise seeds) uses the v0.6 receding-horizon controller, unchanged, and adds sensor noise: 0.002 rad and 0.02 rad/s (standard deviations, this project's choice, not from a datasheet). Four controllers get the same noise:
 
 | | state from | parameters |
 |---|---|---|
@@ -982,7 +990,7 @@ For A the error agrees with d/(|K₁| − mgl) = d/(19.40 − 9.8), i.e. 0.0208 
 
 ![Mass jump while balancing](docs/images/adaptive_payload.png)
 
-- **The mass estimate drifts down while balancing.** From 5 s to 20 s its median falls by 0.003 to 0.009 kg in R1 (in 12 to 16 of 20 seeds per case) and by 0.014 to 0.016 kg in R3 (in all 20). With a tenth of the noise it is clearly systematic: 1.100 becomes 1.089 [1.086, 1.094]. The mass is invisible in this phase, so nothing corrects it. I have not traced the cause.
+- **The mass estimate drifts down while balancing.** From 5 s to 20 s its median falls by 0.003 to 0.009 kg in R1 (in 12 to 16 of 20 seeds per case) and by 0.014 to 0.016 kg in R3 (in all 20). With a tenth of the noise it is clearly systematic: 1.100 becomes 1.089 [1.086, 1.094]. The mass is invisible in this phase, so nothing corrects it. The cause has not been traced.
 - **Choose what to estimate with care.** R4 shows that the filter explains any mismatch with whatever parameter it was given.
 - **Cost.** One filter update takes 0.2 µs, and recomputing the Riccati equation and LQR law 18 µs (GCC 13.3, one run), against a control step of 10 ms.
 - Computation time is still not simulated.
@@ -1035,7 +1043,7 @@ About 70 % of what remains in S1 is computing derivatives (1.32 of 1.89 ms per r
 | v0.7 | 3.80–4.06 ms | 8.50–9.46 ms | 8.70–10.05 ms | 1 of 2495 |
 | **v0.8** | **1.45–2.10 ms** | **3.76–4.04 ms** | **3.98–4.66 ms** | **0 of 2495** |
 
-`typed_in_speed` ran twice there while the PC was not fully idle, so its times scatter more. Typed-in MPC cases were 1.3 to 2.7 times faster by their medians. In the second round v0.8 had one re-solve over 10 ms in S1 (10.9 ms) and one in S4 (10.3 ms), against 231 and 18 for v0.7. The compiled double pendulum looked slower in v0.8 in both rounds (0.40 → 0.49 and 0.38 → 0.78 ms). With GCC it did not (0.54 → 0.49 ms), so I take it for noise, but I have not confirmed that.
+`typed_in_speed` ran twice there while the PC was not fully idle, so its times scatter more. Typed-in MPC cases were 1.3 to 2.7 times faster by their medians. In the second round v0.8 had one re-solve over 10 ms in S1 (10.9 ms) and one in S4 (10.3 ms), against 231 and 18 for v0.7. The compiled double pendulum looked slower in v0.8 in both rounds (0.40 → 0.49 and 0.38 → 0.78 ms). With GCC it did not (0.54 → 0.49 ms), so it is taken for noise, but that has not been confirmed.
 
 These are measured times, not a real-time guarantee: single runs on the shared container had isolated re-solves up to twice as long.
 
