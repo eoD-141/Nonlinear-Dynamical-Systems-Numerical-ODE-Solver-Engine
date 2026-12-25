@@ -1,8 +1,8 @@
 # How AI was used in this project
 
-I directed this project: its code, its documentation and its decisions. I set the requirements and constraints, had the final say on the design, and am responsible for the result.
+I directed this project. I set the requirements and constraints, had the final say on the design, and am responsible for the result.
 
-Claude wrote the code and documentation under my direction and proposed some of the design choices. I made the final call on what went in.
+I directed the code, documentation and design. Claude wrote them to my requirements and proposed design options, and I decided what went in.
 
 ## What I required
 

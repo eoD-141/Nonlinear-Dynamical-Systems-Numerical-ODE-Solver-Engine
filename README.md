@@ -37,9 +37,9 @@ For why the solvers, tolerances and step controllers are built this way, see the
 
 ## My role
 
-I directed this project: its code, its documentation and its decisions. I set the requirements and constraints, had the final say on the design, and am responsible for the result. My brief required a from-scratch C++20 engine and set its solvers, exact dual-number Jacobians, chaos tools and iLQR. I later added the GUI for typed-in equations. I approved the plan for each milestone before it was built, and I merged every pull request.
+I directed this project. I set the requirements and constraints, had the final say on the design, and am responsible for the result. My brief required a from-scratch C++20 engine and set its solvers, exact dual-number Jacobians, chaos tools and iLQR. I later added the GUI for typed-in equations. I approved the plan for each milestone before it was built, and I merged every pull request.
 
-Claude wrote the code and documentation under my direction and proposed some of the design choices. I made the final call on what went in. [AI_USE.md](AI_USE.md) has the details.
+I directed the code, documentation and design. Claude wrote them to my requirements and proposed design options, and I decided what went in. [AI_USE.md](AI_USE.md) has the details.
 
 ---
 
