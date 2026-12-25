@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // nds_run: solve a model written in the NDS model language from the command line (v0.3; chaos tools v0.4,
-// trajectory optimisation v0.5, model-predictive control v0.6).
+// trajectory optimisation v0.5, model-predictive control v0.6, online estimation v0.7).
 //
 //   nds_run MODEL.ode [options]          or      nds_run --preset lorenz [options]
 //
@@ -43,10 +43,18 @@
 //       --shrinking             fixed end time t0 + horizon instead of a moving horizon
 //       --horizon, --dt, --no-limits as above;  --max-iter N limits the first solve
 //   --out FILE.csv              t, states, controls, plan cost, iterations, solve time in ms, fallback flag
+//
+// Sensors and online estimation (v0.7), with --mpc:
+//   --noise STATE=SD            Gaussian sensor noise with this standard deviation (repeatable);  --seed N (default 1)
+//   --measure STATE             only the named states are measured (repeatable); turns on a Kalman filter, which supplies the rest
+//   --estimate NAME=SD:MIN:MAX[:RATE]   learn this parameter while running (repeatable, at most 4): uncertainty of the
+//                               model's value, bounds, and how fast it may change per sqrt(s) (default SD/20)
+//   --out FILE.csv then also gets the filter's states, estimates, standard deviations and innovation (nis)
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -77,6 +85,7 @@ int usage(const char* msg = nullptr) {
                  "                   [--random-init SEED] [--iterations]\n"
                  "       nds_run ... --mpc [--plant NAME=VALUE]... [--kick T:NAME=DELTA]... [--mpc-iters N] [--replan N]\n"
                  "                   [--shrinking] [--horizon T] [--dt H] [--max-iter N] [--no-limits]\n"
+                 "                   [--noise STATE=SD]... [--measure STATE]... [--seed N] [--estimate NAME=SD:MIN:MAX[:RATE]]...\n"
                  "       nds_run --list-presets | --print-preset NAME\n"
                  "solvers:");
     for (const auto& s : nds::solver_table) std::fprintf(stderr, " %.*s", static_cast<int>(s.key.size()), s.key.data());
@@ -274,6 +283,26 @@ int run_chaos(const nds::expr::Model& model, const std::string& src, const std::
     return errors == 0 ? 0 : 1;
 }
 
+/// NAME=SD:MIN:MAX or NAME=SD:MIN:MAX:RATE
+bool parse_estimate(const std::string& s, nds::RuntimeEstimate& e) {
+    const auto eq = s.find('=');
+    if (eq == std::string::npos) return false;
+    e.param = s.substr(0, eq);
+    std::vector<double> v;
+    std::stringstream ss(s.substr(eq + 1));
+    for (std::string tok; std::getline(ss, tok, ':');) {
+        double x;
+        if (!parse_double(tok, x)) return false;
+        v.push_back(x);
+    }
+    if (v.size() < 3 || v.size() > 4) return false;
+    e.sd = v[0];
+    e.lo = v[1];
+    e.hi = v[2];
+    if (v.size() == 4) e.rate = v[3];
+    return true;
+}
+
 struct KickArg {
     double t = 0.0, delta = 0.0;
     std::string state;
@@ -281,8 +310,13 @@ struct KickArg {
 
 int run_mpc_mode(const nds::expr::Model& model, const std::string& src, std::map<std::string, double> params,
                  const std::map<std::string, double>& plant_params, const std::vector<KickArg>& kicks,
+                 const std::map<std::string, double>& noise, const std::vector<std::string>& measured,
                  nds::RuntimeMpcConfig c, const std::string& out_path) {
     const auto& names = model.state_names();
+    if (!noise.empty()) c.noise.assign(names.size(), 0.0);
+    for (const auto& [n, sd] : noise) c.noise[find_state(names, n)] = sd;
+    if (!measured.empty()) c.measured.assign(names.size(), false);
+    for (const auto& n : measured) c.measured[find_state(names, n)] = true;
     for (const auto& k : kicks) {
         nds::RuntimeKick kick;
         kick.t = k.t;
@@ -314,6 +348,24 @@ int run_mpc_mode(const nds::expr::Model& model, const std::string& src, std::map
                     ms[std::min(ms.size() - 1, ms.size() * 99 / 100)], ms.back());
     std::printf("\n");
     if (model.has_running_cost()) std::printf("running cost along the motion %.10g\n", r.running_cost);
+    const std::size_t np = r.estimated.size();
+    if (!r.nis.empty()) {
+        double nis = 0.0;
+        std::vector<double> us;
+        for (double v : r.nis) nis += v;
+        for (const auto& s : r.steps) us.push_back(1000.0 * s.estimate_ms);
+        std::sort(us.begin(), us.end());
+        const auto sensors = c.measured.empty() ? n : static_cast<std::size_t>(std::count(c.measured.begin(), c.measured.end(), true));
+        std::printf("filter: mean normalised innovation squared %.3f (%zu sensor(s): about %zu if the model is right), "
+                    "%zu assumed kick(s), median %.1f us per step\n",
+                    nis / static_cast<double>(r.nis.size()), sensors, sensors, r.jumps, us[us.size() / 2]);
+    }
+    for (std::size_t j = 0; j < np; ++j) {
+        const std::size_t row = (r.p_est.size() / np - 1) * np + j;
+        const auto it = std::find(plant.param_names().begin(), plant.param_names().end(), r.estimated[j]);
+        std::printf("estimate at the end: %s = %.6g +- %.2g (plant: %g)\n", r.estimated[j].c_str(), r.p_est[row], r.p_sd[row],
+                    plant.param_values()[static_cast<std::size_t>(it - plant.param_names().begin())]);
+    }
     const std::size_t last = r.t.size() - 1;
     std::printf("x(%g) =", r.t.back());
     for (std::size_t i = 0; i < n; ++i) std::printf(" %s=%.12g", names[i].c_str(), r.x[last * n + i]);
@@ -326,14 +378,26 @@ int run_mpc_mode(const nds::expr::Model& model, const std::string& src, std::map
         out << 't';
         for (const auto& nm : names) out << ',' << nm;
         for (const auto& nm : model.control_names()) out << ',' << nm;
-        out << ",plan_cost,iterations,solve_ms,fallback\n";
+        out << ",plan_cost,iterations,solve_ms,fallback";
+        if (!r.nis.empty()) {
+            for (const auto& nm : names) out << ',' << nm << "_est";
+            for (const auto& nm : r.estimated) out << ',' << nm << "_est," << nm << "_sd";
+            out << ",nis";
+        }
+        out << '\n';
         for (std::size_t k = 0; k <= last; ++k) {
             const std::size_t ku = std::min(k, K - 1);
             out << r.t[k];
             for (std::size_t i = 0; i < n; ++i) out << ',' << r.x[k * n + i];
             for (std::size_t j = 0; j < m; ++j) out << ',' << r.u[ku * m + j];
             const auto& s = r.steps[ku];
-            out << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0) << '\n';
+            out << ',' << s.cost << ',' << s.iterations << ',' << s.solve_ms << ',' << (s.fallback ? 1 : 0);
+            if (!r.nis.empty()) {
+                for (std::size_t i = 0; i < n; ++i) out << ',' << r.x_est[ku * n + i];
+                for (std::size_t j = 0; j < np; ++j) out << ',' << r.p_est[ku * np + j] << ',' << r.p_sd[ku * np + j];
+                out << ',' << r.nis[ku];
+            }
+            out << '\n';
         }
     }
     return r.success ? 0 : 1;
@@ -367,6 +431,9 @@ int main(int argc, char** argv) {
     std::map<std::string, double> plant_params;
     std::vector<KickArg> kicks;
     nds::RuntimeMpcConfig mc;
+    // v0.7 sensors and estimation
+    std::map<std::string, double> noise;
+    std::vector<std::string> measured;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -435,6 +502,23 @@ int main(int argc, char** argv) {
             if (!split_assign(val("--plant"), name, v)) return usage("expected --plant NAME=VALUE");
             plant_params[name] = v;
             mpc_only_option = true;
+        } else if (a == "--noise") {
+            std::string name;
+            double v;
+            if (!split_assign(val("--noise"), name, v)) return usage("expected --noise STATE=SD");
+            noise[name] = v;
+            mpc_only_option = true;
+        } else if (a == "--measure") { measured.push_back(val("--measure")); mpc_only_option = true; }
+        else if (a == "--seed") {
+            const double v = num("--seed");
+            if (!(v >= 0.0 && v <= 1e15)) return usage("--seed must be between 0 and 1e15");
+            mc.seed = static_cast<std::uint64_t>(v);
+            mpc_only_option = true;
+        } else if (a == "--estimate") {
+            nds::RuntimeEstimate e;
+            if (!parse_estimate(val("--estimate"), e)) return usage("expected --estimate NAME=SD:MIN:MAX[:RATE]");
+            mc.estimate.push_back(e);
+            mpc_only_option = true;
         } else if (a == "--kick") {
             const std::string s = val("--kick");
             const auto colon = s.find(':');
@@ -463,7 +547,7 @@ int main(int argc, char** argv) {
         else model_path = a;
     }
 
-    if (mpc_only_option && !want_mpc) return usage("--plant, --kick, --mpc-iters, --replan and --shrinking need --mpc");
+    if (mpc_only_option && !want_mpc) return usage("--plant, --kick, --mpc-iters, --replan, --shrinking, --noise, --measure, --seed and --estimate need --mpc");
     if (want_mpc && want_ilqr) return usage("give either --ilqr or --mpc");
     if (want_mpc && (ilqr_clamp || random_seed >= 0 || ilqr_print_iters))
         return usage("--clamp, --random-init and --iterations work with --ilqr only");
@@ -544,7 +628,7 @@ int main(int argc, char** argv) {
         mc.x0 = x0;
         mc.first_iters = max_iter;
         mc.use_limits = !ilqr_no_limits;
-        return run_mpc_mode(model, src, params, plant_params, kicks, mc, out_path);
+        return run_mpc_mode(model, src, params, plant_params, kicks, noise, measured, mc, out_path);
     }
 
     // ---------------------------------------------------------------- iLQR (v0.5)

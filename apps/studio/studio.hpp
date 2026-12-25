@@ -141,7 +141,14 @@ struct App {
     bool mpc_kick = false;
     double mpc_kick_t = 5.0, mpc_kick_dx = 0.3;
     int mpc_kick_state = 0;
+    // sensors and online estimation (v0.7)
+    std::vector<double> mpc_noise;               ///< sensor noise per state; resized to the model by recompile()
+    std::vector<char> mpc_measured;              ///< per state
+    int mpc_seed = 1;
+    std::vector<nds::RuntimeEstimate> mpc_estimate;
+    int mpc_est_param = 0;                       ///< selection in the "add" list
     std::optional<nds::RuntimeMpcResult> mpc_res;
+    std::vector<double> mpc_true;                ///< the plant's values of the estimated parameters of the result
     std::vector<std::string> mpc_states, mpc_controls;   ///< names of the model the result belongs to
     std::vector<double> mpc_lo, mpc_hi;                  ///< its control limits (empty: none applied)
     float mpc_cursor = 1.0f;                     ///< playback position, fraction of the simulated time

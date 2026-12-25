@@ -637,7 +637,17 @@ The C++ standard leaves the algorithms of its distributions to the implementatio
 ### ADR-47: `set_problem` instead of a new controller
 `MpcController` got one function that replaces model, cost and LQR law between steps. The old plan is kept as the warm start and rolled out on the new model. If it is not called, nothing changes: all 57 trajectories of `mpc_swing_up` are identical to those of v0.6. The Riccati equation is solved again only when the mass estimate has moved by 0.01 kg; that takes 18 µs, so doing it every step would also be affordable.
 
+### ADR-48: Typed-in models: a second copy with free parameters
+Parameters are folded into constants when a model is compiled, which keeps the tape short but leaves nothing to differentiate. The filter therefore uses a second copy in which the estimated parameters stay variables. They are appended to the controls, so the tape needs no new instruction and models without estimation run the same code as before. The controller's own copy is compiled again with the new values at every step. Measured first, as planned: 12 µs for the pendulum and 21 µs for the double pendulum (medians of 5000), about 1 % of a solve, so no threshold for recompiling is needed.
+
+### ADR-49: One number of parameters for all typed-in models
+The filter is a template on the number of parameters. Compiling it for 1 to 4 parameters as well as 12 state and 4 control counts would mean 192 instances. Instead there is one instance per state and control count with 4 slots. Unused slots have zero variance and influence nothing.
+
+### ADR-50: What the filter is told in `nds_run` and Studio
+It gets the true sensor noise, because the user has just typed it in, and a model error of 5 % of that noise per √s with a floor of 10⁻⁴. For the pendulum these are the benchmark's values. They are a rule of thumb, not derived; the mean normalised innovation squared that `nds_run` prints shows whether they fit.
+
 ### Deviations from the plan
+- `--estimate` takes an optional fourth value, the rate of change, and `--measure` also turns on the filter without any estimate, so that filtered control with known parameters can be compared.
 - The Riccati equation is solved from scratch, not from the previous P. Its convergence is linear, so a start that is 1 % off saves little.
 - Sensor noise is a separate class that the controller callback uses, not an option of `simulate_closed_loop`.
 - The planned tuning on the nominal pendulum was not needed: the first settings gave a consistent filter there.

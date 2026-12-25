@@ -235,6 +235,33 @@ int main() {
         app.cancel_chaos();
         wait_chaos(7);
         CHECK(app.mpc_res && app.mpc_res->cancelled);
+
+        // ---- sensors and estimation (v0.7): preset settings, plots, export, bad settings
+        app.load_preset(*nds::expr::find_preset("pendulum_adaptive"));
+        CHECK(app.mpc_estimate.size() == 2 && app.mpc_noise.size() == 2 && app.mpc_plant.size() == 2);
+        app.mpc_t1 = 8.0;
+        app.mpc_kick = true;
+        app.mpc_kick_t = 7.0;
+        CHECK(app.start_mpc());
+        wait_chaos(7);
+        CHECK(app.mpc_res && app.mpc_res->success && app.mpc_res->jumps == 1);
+        CHECK((app.mpc_true == std::vector<double>{1.1, 0.2}));
+        if (app.mpc_res && app.mpc_res->p_est.size() == 1600) {
+            const auto& p = app.mpc_res->p_est;
+            CHECK(std::abs(p[2 * 500] - 1.1) < 0.02 && std::abs(p[2 * 500 + 1] - 0.2) < 0.03);
+        } else CHECK(false);
+        std::printf("mpc pendulum_adaptive: %s\n", app.chaos_message.c_str());
+        for (int k = 0; k < 3; ++k) { app.select_tab = 7; frame(app); }
+        CHECK(app.export_mpc_csv((std::filesystem::temp_directory_path() / "nds_mpc_test.csv").string()));
+        app.mpc_measured = {0, 0};
+        CHECK(app.start_mpc());
+        wait_chaos(7);
+        CHECK(app.mpc_res && !app.mpc_res->error.empty());
+        app.source = "control u\nx' = u\ncost running = x^2 + u^2\n";   // other states and parameters
+        frame(app);
+        app.recompile();
+        CHECK(app.mpc_estimate.empty() && app.mpc_noise.size() == 1 && app.mpc_measured == std::vector<char>{1});
+        frame(app);
         app.load_preset(*nds::expr::find_preset("lorenz"));
         CHECK(app.mpc_plant.empty());
         CHECK(!app.start_mpc());
