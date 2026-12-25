@@ -1,10 +1,10 @@
 # Design Rationale — NDS Engine v0.1.0 to v0.8.0
 
-This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps); section 8 the v0.5.0 trajectory optimisation; section 9 the v0.6.0 model-predictive control; section 10 the v0.7.0 online estimation; and section 11 the v0.8.0 speed-up of typed-in models. Sections 5–11 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps); section 8 the v0.5.0 trajectory optimisation; section 9 the v0.6.0 model-predictive control; section 10 the v0.7.0 online estimation; and section 11 the v0.8.0 speed-up of typed-in models. Sections 5–11 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, the document says so instead of filling it.
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
-**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at v0.1.0 (PR #1). The step-count and f-evaluation numbers are deterministic. Wall times are not, so I do not use them here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
+**How the numbers were produced.** Unless a row says otherwise, measured values come from `nds_tests -s` and `lorenz_and_vanderpol out`, built with the `gcc-release` preset (GCC 13.3, `-O3`) on a cloud Linux container, at v0.1.0 (PR #1). The step-count and f-evaluation numbers are deterministic. Wall times are not, so they are not used here. A few derived values (eigenvalues, stability-region boundaries, step-size statistics read from the CSV output) were computed for this document with NumPy from the repo's own constants and CSV files. Each one is labelled *derived* and shows how it was computed.
 
 ---
 
@@ -89,7 +89,7 @@ The code discretises time with numerical integrators, not with a ZOH model. Appl
 | `ThetaMethod`, $\theta = 1/2$ (Crank–Nicolson) | $\dfrac{1 + z/2}{1 - z/2}$ | whole left half-plane (A-stable), $R(-\infty) = -1$ |
 | `ThetaMethod`, $\theta = 1$ (Backward Euler) | $\dfrac{1}{1 - z}$ | whole left half-plane, $R(-\infty) = 0$ (L-stable) |
 
-*How the DP45 row was derived:* I computed $R(z) = 1 + z\,b^\top (I - zA)^{-1}\mathbf{1}$ from the tableau constants `a21 … a76` in `DormandPrince45`. The polynomial coefficients $b^\top A^{k-1}\mathbf{1}$ come out as $1, 1, \tfrac12, \tfrac16, \tfrac1{24}, \tfrac1{120}, 0.0016667 = \tfrac1{600}, 0$. The interval end points come from scanning $\lvert R(x) \rvert \le 1$ for $x \in [-6, 0]$ in steps of $10^{-4}$.
+*How the DP45 row was derived:* $R(z) = 1 + z\,b^\top (I - zA)^{-1}\mathbf{1}$ was computed from the tableau constants `a21 … a76` in `DormandPrince45`. The polynomial coefficients $b^\top A^{k-1}\mathbf{1}$ come out as $1, 1, \tfrac12, \tfrac16, \tfrac1{24}, \tfrac1{120}, 0.0016667 = \tfrac1{600}, 0$. The interval end points come from scanning $\lvert R(x) \rvert \le 1$ for $x \in [-6, 0]$ in steps of $10^{-4}$.
 
 The general θ-method has $R(z) = \dfrac{1 + (1 - \theta) z}{1 - \theta z}$, so $R(-\infty) = -(1-\theta)/\theta$. Only $\theta = 1$ damps infinitely stiff modes completely. That is the reason `ThetaMethod` exposes both endpoints (ADR-1).
 
@@ -172,7 +172,7 @@ $$
 
 Rejection rule: $h_{\text{new}} = h / \min(1/\texttt{fac1},\ \lVert e \rVert^{\text{expo1}}/\texttt{safe})$ (l. 529). After a rejection, the next accepted step may not grow $h$ (l. 525, `if (reject) hnew = dir * min(|hnew|, |h|)`). Rejections before the first accepted step are not counted (l. 531, `if (s.accepted >= 1) ++s.rejected`). The last step uses DOPRI5's look-ahead `t + 1.01*h > t1` (l. 412, `detail::clamp_last`), which avoids leaving a sliver of a step at the end.
 
-**Why PI, not plain I control.** The README cites the Gustafsson–Lundh–Söderlind result. The measurable effect in this repo: at `rtol = 1e-8` on Lorenz, DP45 rejects 35 of 5 518 attempted steps (0.63 %). On Van der Pol $\mu = 500$, where the explicit solver runs at its stability limit, it rejects 141 of 831 075 (0.017 %). I have not run the same problems with `beta = 0` for comparison, so I cannot say from this repo how much of that is due to the PI term.
+**Why PI, not plain I control.** The README cites the Gustafsson–Lundh–Söderlind result. The measurable effect in this repo: at `rtol = 1e-8` on Lorenz, DP45 rejects 35 of 5 518 attempted steps (0.63 %). On Van der Pol $\mu = 500$, where the explicit solver runs at its stability limit, it rejects 141 of 831 075 (0.017 %). The same problems have not been run with `beta = 0` for comparison, so this repo does not show how much of that is due to the PI term.
 
 **Initial step** (`initial_step`) follows DOPRI5's `HINIT` with order 5 line by line (`dopri5.f`, l. 560–620): $h_0 = 0.01\,\lVert x_0 \rVert / \lVert f_0 \rVert$, one explicit Euler step to estimate $\lVert x'' \rVert$, then $h_1 = (0.01 / \max(\lVert f_0 \rVert, \lVert x'' \rVert))^{1/5}$ and $h = \min(100 h_0, h_1, h_{\max})$.
 
@@ -241,7 +241,7 @@ $$
 
 Crank–Nicolson takes 184× fewer accepted steps than DP45 (830 932 / 4 527). Backward Euler is L-stable but only first order, so it needs 13.4× more steps than Crank–Nicolson at the same tolerance. The price of Crank–Nicolson's non-L-stability is visible in the linear stiff test: with $h\lambda = -50$, $R_{\text{CN}}(-50) = -24/26 = -0.923$, so local errors in the stiff mode decay by only 7.7 % per step while alternating sign. Backward Euler gives $R_{\text{BE}}(-50) = 1/51 = 0.0196$ (*derived* from the formulas in Section 1.3). Both stay within the test's `5e-3` bound, and both are available so the user can pick.
 
-Step doubling costs 3 implicit solves per attempted step (one of size $h$, two of $h/2$). I chose it over an embedded error estimator because it needs no second set of weights and works unchanged for any $\theta$.
+Step doubling costs 3 implicit solves per attempted step (one of size $h$, two of $h/2$). The design uses it instead of an embedded error estimator because it needs no second set of weights and works unchanged for any $\theta$.
 
 ### ADR-2: Dual-number forward-mode AD instead of finite differences
 
@@ -255,7 +255,7 @@ Step doubling costs 3 implicit solves per attempted step (one of size $h$, two o
 **Decision and trade-off.** Exact to rounding. `test_autodiff.cpp` checks the Lorenz, Van der Pol and a sin/exp/pow map to within `1e-14` (relative or absolute). For the same sin/exp/pow map at $(0.9, 0.4)$, central differences give a best maximum relative error of $2.0 \times 10^{-11}$ at $\delta = \varepsilon^{1/3} = 6.06 \times 10^{-6}$, and $2.0 \times 10^{-7}$ at $\delta = 10^{-9}$ (*derived*, NumPy, same function). There is no step size to tune.
 
 The costs:
-- `jacobian<N>` does $N$ sweeps of `f` with `Dual<double>`, each carrying a value and one tangent, so every operation also updates the tangent. I have not benchmarked the cost ratio against a `double` call.
+- `jacobian<N>` does $N$ sweeps of `f` with `Dual<double>`, each carrying a value and one tangent, so every operation also updates the tangent. The cost ratio against a `double` call has not been benchmarked.
 - Systems must be templates on `T`. The `DifferentiableOdeRhs` concept enforces this at compile time, so a non-template right-hand side fails to compile rather than silently falling back to something else.
 - `operator<` and `operator>` compare value parts only, and `abs` returns derivative $+d$ at 0, where the true derivative is undefined. Branches inside `f` therefore take the branch of the value, which gives the derivative of the active branch.
 
@@ -325,7 +325,7 @@ All tests are in `tests/` and run with `ctest` (Catch2 v3.7.1 via `FetchContent`
 
 - **Failure mode:** $R(-\infty) = -1$, so stiff error components alternate in sign and decay slowly ($R(-50) = -0.923$).
 - **Resolution:** Backward Euler ($\theta = 1$) is exposed through `BackwardEulerNewton` for problems where that matters.
-- **Verified by:** the linear stiff test above passes for both. I have not added a test that isolates the oscillation itself. That would be a useful addition.
+- **Verified by:** the linear stiff test above passes for both. No test isolates the oscillation itself. That would be a useful addition.
 
 ### 4.3 Order of accuracy, and the rounding floor
 
@@ -400,10 +400,10 @@ Measured values in this section come from `nds_tests` and `energy_drift out`, bu
 The bounded energy error is a constant-step result (*Acta Numerica* 2003, §4–5). Calvo & Sanz-Serna (1993) and Lee, Duncan & Levison (1997) report that naive variable steps destroy it. So the symplectic integrators take a fixed `h` and use the same grid rule as `RK4`: $n = \lceil |t_1-t_0|/h \rceil$ equal steps that land exactly on $t_1$.
 
 ### ADR-8: Newton to round-off in the Gauss methods
-`GaussNewtonParams::tol = 1e-14`, relative to $1 + \|x\|_\infty$. Iteration also stops when the update stops shrinking while it is already below $10^{-10}$ (round-off stagnation). I chose this because a symplectic method's properties hold for the exact solution of its stage equations. In the double pendulum benchmark, a looser tolerance (1e-8) gave the same maximum energy error, 2.70e-05, over $t \le 1000$. So the tight default costs about 10% more Newton iterations (2 197 704 vs 2 000 000) with no measured gain at this horizon. I kept the tight default because I have not measured longer horizons.
+`GaussNewtonParams::tol = 1e-14`, relative to $1 + \|x\|_\infty$. Iteration also stops when the update stops shrinking while it is already below $10^{-10}$ (round-off stagnation). The design uses this tolerance because a symplectic method's properties hold for the exact solution of its stage equations. In the double pendulum benchmark, a looser tolerance (1e-8) gave the same maximum energy error, 2.70e-05, over $t \le 1000$. So the tight default costs about 10% more Newton iterations (2 197 704 vs 2 000 000) with no measured gain at this horizon. The tight default stays because longer horizons have not been measured.
 
 ### ADR-9: Own Hessenberg + Francis QR instead of a dependency
-The library already owns its LU. Eigenvalues of $N \le 10$ Jacobians are cheap, about $10N^3$ operations, and the code is about 240 lines. Eigenvectors are not computed (decision V6). The plan allowed Eigen as a test-only oracle (V7). I did not add it: the tests use analytic spectra, companion matrices with known roots and trace/determinant identities, so `nds_tests` keeps Catch2 as its only download.
+The library already owns its LU. Eigenvalues of $N \le 10$ Jacobians are cheap, about $10N^3$ operations, and the code is about 240 lines. Eigenvectors are not computed (decision V6). The plan allowed Eigen as a test-only oracle (V7). It was not added: the tests use analytic spectra, companion matrices with known roots and trace/determinant identities, so `nds_tests` keeps Catch2 as its only download.
 
 ### ADR-10: Classification tolerance
 An eigenvalue counts as having zero real part when $|\mathrm{Re}\,\lambda| \le 10^{-10}\max(1, \|J\|_F)$. On the hanging double pendulum, the computed real parts are at most $5.8\times10^{-15}$ in magnitude against $\|J\|_F \approx 22.1$, so the point is correctly reported as non-hyperbolic. Any truly hyperbolic eigenvalue in the tests is at least $2\times10^{-3}$ (Van der Pol, $\mu = 500$: 0.0020000), which is far above the bound.
@@ -479,7 +479,7 @@ Only then does the solver list enable those two methods. For a partitioned model
 
 ## 7. v0.4.0 additions: Lyapunov exponents, Poincaré sections, bifurcation sweeps
 
-These follow decisions C1–C10 of the approved plan `plans/v0.4.0-plan.md`. Measured values come from `nds_tests`, `nds_run` and `duffing_chaos`, built with the `gcc-release` preset (GCC 13.3, 4-thread cloud container) and, where stated, with MSVC 19.44 on the user's i7-12700H laptop.
+These follow decisions C1–C10 of the approved plan `plans/v0.4.0-plan.md`. Measured values come from `nds_tests`, `nds_run` and `duffing_chaos`, built with the `gcc-release` preset (GCC 13.3, 4-thread cloud container) and, where stated, with MSVC 19.44 on my i7-12700H laptop.
 
 ### ADR-17: Discrete QR with modified Gram–Schmidt applied twice
 - **Context.** The spectrum needs the growth rates of K deviation vectors, which all collapse onto the most unstable direction unless they are re-orthonormalized (Benettin et al. 1980; Skokos 2010, §6).
@@ -503,7 +503,7 @@ These follow decisions C1–C10 of the approved plan `plans/v0.4.0-plan.md`. Mea
 The tape folds parameters into constants at compile time (ADR-11), so changing one means recompiling. The plan's threshold for adding parameter slots to the tape was compile cost above about 1 % of the sweep (C7). Measured with `nds_run` on the Duffing model: 6.3 ms of compiling for 200 values against a 14.1 s sweep, about 0.04 %. Recompiling stays.
 
 ### ADR-21: Duffing benchmark parameters and the regime check
-- **Parameters.** δ = 0.1, α = −1, β = 1, ω = 1.4, γ ∈ [0.30, 0.35], from the Brown APMA 0340 Duffing notes (C8). The values in the older `duffing` preset have no source I could find, so they are kept as a demo and not used as a benchmark. I have not cross-checked the regimes on the Brown page against a peer-reviewed source; the benchmark checks them internally instead, by comparing two independent indicators.
+- **Parameters.** δ = 0.1, α = −1, β = 1, ω = 1.4, γ ∈ [0.30, 0.35], from the Brown APMA 0340 Duffing notes (C8). The values in the older `duffing` preset have no source that could be found, so they are kept as a demo and not used as a benchmark. The regimes on the Brown page have not been cross-checked against a peer-reviewed source; the benchmark checks them internally instead, by comparing two independent indicators.
 - **Shared transient.** The strobe samples and the spectrum are computed from the same post-transient state. An earlier version ran them from separate integrations, and the two could land on different coexisting attractors, which showed up as false disagreements. With a transient of 300 periods, $\gamma = 0.338$ had not settled; 1000 periods gives 4 points there, and the dedicated 10 000-point section runs use 3000 periods.
 - **Regime check.** A value is periodic when its 200 strobe points, rounded to $10^{-6}$, take at most 50 distinct values. It disagrees with λ₁ when it is periodic with λ₁ > 3 se, or aperiodic with λ₁ < −3 se. GCC: 11 of 1000 disagree; MSVC: 9. In every case on both compilers the value looks aperiodic but has λ₁ < 0, and none has a positive exponent on a periodic orbit. The sum rule $\lambda_1 + \lambda_2 = -\delta$ holds to $1.22\times10^{-11}$ across the sweep.
 
@@ -525,7 +525,7 @@ Added as a Poincaré demo (C10): $H = \tfrac12(p_x^2+p_y^2) + \tfrac12(x^2+y^2) 
 The plan, with sources and the decisions T1–T11, is `plans/v0.5.0-plan.md`. This section records what was built and what was measured.
 
 ### ADR-23: iLQR in Tassa's Q-function form, not DDP
-Li & Todorov (ICINCO 2004) introduced iLQR with a Riccati-like recursion written for a quadratic cost and no regularisation or line search. The engine uses the Q-function form of Tassa, Erez & Todorov (IROS 2012, Eqs. 5, 10, 11) instead, because it covers general costs, regularisation and control limits in one recursion (T2). The second derivatives of the dynamics are left out (their Eqs. 5c–5e without the tensor terms), which is the Gauss–Newton approximation that defines iLQR; full DDP would need second derivatives of the RK4 map, i.e. nested duals through every step. I expected Tassa's form with μ = 0 and α = 1 to be algebraically equal to Li & Todorov's recursion for their cost, but did not prove it; the LQ test instead checks the implementation against an independent batch solution (one iteration, controls equal to 1e-10).
+Li & Todorov (ICINCO 2004) introduced iLQR with a Riccati-like recursion written for a quadratic cost and no regularisation or line search. The engine uses the Q-function form of Tassa, Erez & Todorov (IROS 2012, Eqs. 5, 10, 11) instead, because it covers general costs, regularisation and control limits in one recursion (T2). The second derivatives of the dynamics are left out (their Eqs. 5c–5e without the tensor terms), which is the Gauss–Newton approximation that defines iLQR; full DDP would need second derivatives of the RK4 map, i.e. nested duals through every step. Tassa's form with μ = 0 and α = 1 was expected to be algebraically equal to Li & Todorov's recursion for their cost, but this was not proved; the LQ test instead checks the implementation against an independent batch solution (one iteration, controls equal to 1e-10).
 
 ### ADR-24: Discretise, then differentiate
 x_{k+1} = F(x_k, u_k) is one RK4 step with zero-order hold, and A, B are the exact Jacobians of that step from N + M dual sweeps (T3). The optimiser therefore sees a gradient that is exact for the problem it solves (the adjoint gradient matches central differences to 1e-9), and the tests can use tight tolerances. The price is that the plan is optimal for the RK4 model, not for the ODE. The benchmark measures the gap with a DP45 re-simulation: under 10⁻⁶ for the pendulum, 0.08–0.1 rad for the double pendulum and acrobot, whose upright target is unstable. An explicit-Euler model, offered only as `ZohMethod::Euler` for comparison, optimises just as easily but its plan misses by 5.4 rad on the real dynamics.
@@ -534,13 +534,13 @@ x_{k+1} = F(x_k, u_k) is one RK4 step with zero-order hold, and A, B are the exa
 μ is added to V′_xx (Tassa 2012, Eq. 10), so it penalises deviation from the current state trajectory rather than control changes, and the "improved" value update keeps the recursion consistent when μ > 0. The schedule constants μ_min = 10⁻⁶ and Δ₀ = 2 are from the paper. The paper gives no values for the acceptance constant or the α schedule; c₁ = 10⁻⁴ (the usual Armijo constant, as for the Newton solver, Nocedal & Wright §3.1) and α halving up to 10 times are this library's choices, as are the stopping tests (relative decrease below 10⁻⁸, or max‖k‖∞ below 10⁻⁸ with μ = 0) and μ_max = 10¹⁰. The initial μ is 0, so linear-quadratic problems take one plain Gauss–Newton step.
 
 ### ADR-26: Box-constrained QP for control limits
-The step at each time is the box QP of Tassa, Mansard & Todorov (ICRA 2014), solved by projected Newton with an Armijo search (γ = 0.1, from the paper; the backtracking factor 0.6 and the other small tolerances are mine) and warm-started from the previous iteration's step (T5). On the torque-limited pendulum (P2) it converges in 67 iterations; naive clamping in the forward pass stops after 6 accepted iterations at a cost about 2000 times higher (0.185 against 8.7e-5). Tassa et al. attribute this to the clamped step no longer being a descent direction. The rows of K for clamped controls are zero (Tassa 2014; Todorov & Li 2005). The measured consequence is in ADR-27.
+The step at each time is the box QP of Tassa, Mansard & Todorov (ICRA 2014), solved by projected Newton with an Armijo search (γ = 0.1, from the paper; the backtracking factor 0.6 and the other small tolerances are this project's choices) and warm-started from the previous iteration's step (T5). On the torque-limited pendulum (P2) it converges in 67 iterations; naive clamping in the forward pass stops after 6 accepted iterations at a cost about 2000 times higher (0.185 against 8.7e-5). Tassa et al. attribute this to the clamped step no longer being a descent direction. The rows of K for clamped controls are zero (Tassa 2014; Todorov & Li 2005). The measured consequence is in ADR-27.
 
 ### ADR-27: What the feedback gains can and cannot do
 The gains K_k make the plan a local feedback law. On the P2 plan they bring an initial offset of 0.05 rad from an end error of 1.92 (open loop) down to 2.3e-4, and a 2 % mass error from 2.21 to 2.1e-2. With 10 % more mass they do not help (3.70 instead of 6.00): the plan uses the full ±2 N·m 60 % of the time and the gains of saturated controls are zero, so no correction is possible there. This is a property of the problem, not a bug, and the README says so. Re-planning from the measured state (MPC, Tassa 2012 §IV) is the fix and is left for a later milestone (T9).
 
 ### ADR-28: Swing-up settings
-Li & Todorov give the pendulum's parameters and cost but not the horizon, time step or start states. The horizons are therefore mine and were fixed after one exploratory run. With |u| ≤ 2 N·m, T = 4 s ends in a local minimum short of upright (the torque is on its limit 99.8 % of the time), so the limited case uses T = 6 s and the 4 s case is reported as P2s. I have not shown whether a 4 s swing-up exists under this limit. Ten random initial control sequences for P2 all reached the same cost. The double pendulum and acrobot use unit parameters (Spong's acrobot parameters were not checked), |τ| ≤ 20 N·m and T = 5 s; both converge within 1000 iterations. The acrobot was meant as a best-effort case and it did swing up.
+Li & Todorov give the pendulum's parameters and cost but not the horizon, time step or start states. The horizons are therefore this project's choice and were fixed after one exploratory run. With |u| ≤ 2 N·m, T = 4 s ends in a local minimum short of upright (the torque is on its limit 99.8 % of the time), so the limited case uses T = 6 s and the 4 s case is reported as P2s. Whether a 4 s swing-up exists under this limit has not been shown. Ten random initial control sequences for P2 all reached the same cost. The double pendulum and acrobot use unit parameters (Spong's acrobot parameters were not checked), |τ| ≤ 20 N·m and T = 5 s; both converge within 1000 iterations. The acrobot was meant as a best-effort case and it did swing up.
 
 ### ADR-29: Controls and costs in the model language (v0.5 PR 2)
 The model language gained three statements (plan §7, decision T1): `control u in [lo, hi]`, `cost running = ...` / `cost final = ...`, and `horizon T = .., dt = ..`. Design choices:
@@ -687,7 +687,7 @@ Primary sources checked for this document:
 - SciPy 1.11.4, `scipy/integrate/_ivp/radau.py`, line 315 (`newton_tol`).
 - J. Nocedal, S. J. Wright, *Numerical Optimization*, 2nd ed., Springer, 2006, §3.1 ($c_1 = 10^{-4}$).
 
-Cited as in the repository README. I did not re-open these for this document, so section numbers are as given there:
+Cited as in the repository README. These were not re-opened for this document, so section numbers are as given there:
 - J. R. Dormand, P. J. Prince, "A family of embedded Runge-Kutta formulae," *J. Comput. Appl. Math.* 6(1), 19–26, 1980.
 - E. Hairer, S. P. Nørsett, G. Wanner, *Solving Ordinary Differential Equations I: Nonstiff Problems*, 2nd ed., Springer, 1993.
 - E. Hairer, G. Wanner, *Solving Ordinary Differential Equations II: Stiff and Differential-Algebraic Problems*, 2nd ed., Springer, 1996.
