@@ -80,6 +80,10 @@ struct RuntimeMpcConfig {
 /// What the controller did at one control step.
 struct RuntimeMpcStep {
     double solve_ms = 0.0;                       ///< 0 when the step only followed the gains
+    double warm_ms = 0.0;                        ///< parts of solve_ms (v0.8): warm-start rollouts,
+    double derivs_ms = 0.0;                      ///< derivatives,
+    double backward_ms = 0.0;                    ///< backward passes
+    double search_ms = 0.0;                      ///< and line searches
     double estimate_ms = 0.0;                    ///< filter update and recompilation (0 without a filter)
     double cost = 0.0;                           ///< cost of the current plan on the model
     std::size_t iterations = 0;
@@ -242,7 +246,7 @@ RuntimeMpcResult mpc_nm(const expr::Model& m, const expr::Model& plant, const ex
     std::size_t next_plan = 0;
     r.steps.reserve(steps);
     auto record = [&](std::size_t k, const opt::MpcStepInfo& info) {
-        r.steps.push_back({info.solve_ms, estimate_ms, info.cost, info.iterations, info.replanned, info.fallback});
+        r.steps.push_back({info.solve_ms, info.warm_ms, info.derivs_ms, info.backward_ms, info.search_ms, estimate_ms, info.cost, info.iterations, info.replanned, info.fallback});
         if (plan_stride && info.replanned && !info.fallback && k >= next_plan) {
             RuntimeMpcPlan pl;
             pl.step = k;

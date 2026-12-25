@@ -246,3 +246,25 @@ TEST_CASE("MPC between solves follows the plan with its gains", "[mpc]") {
     }
     CHECK(solves == 3);   // at steps 5, 10, 15
 }
+
+TEST_CASE("iLQR: starting from a rollout the caller has done changes nothing", "[mpc]") {
+    QuadraticCost<2, 1> cost;
+    cost.h = kH;
+    cost.R[0][0] = 1e-5;
+    cost.Qf = {{{1.0, 0.0}, {0.0, 1.0}}};
+    cost.x_target = {3.14159265358979323846, 0.0};
+    const std::vector<Vec<double, 1>> u0(300, {0.5});
+    nds::opt::IlqrOptions o;
+    o.max_iter = 8;
+    const auto a = ilqr<2, 1>(Pend{}, cost, State<2>{}, u0, kH, kLim, o);
+    nds::opt::InitialRollout<2> first;
+    first.cost = nds::opt::rollout<2, 1>(Pend{}, cost, State<2>{}, u0, 0.0, kH, first.x);
+    const auto b = ilqr<2, 1>(Pend{}, cost, State<2>{}, u0, kH, kLim, o, 0.0, first);
+    CHECK(a.iterations > 0);
+    CHECK(a.x == b.x);
+    CHECK(a.u == b.u);
+    CHECK(a.K == b.K);
+    CHECK(a.cost == b.cost);
+    CHECK(a.initial_cost == b.initial_cost);
+    CHECK(a.f_evals == b.f_evals + 4 * u0.size());   // one rollout saved
+}

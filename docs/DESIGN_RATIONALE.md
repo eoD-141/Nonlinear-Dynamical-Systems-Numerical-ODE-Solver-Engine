@@ -1,6 +1,6 @@
-# Design Rationale — NDS Engine v0.1.0 to v0.6.0
+# Design Rationale — NDS Engine v0.1.0 to v0.8.0
 
-This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps); section 8 the v0.5.0 trajectory optimisation; and section 9 the v0.6.0 model-predictive control. Sections 5–9 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
+This document explains why the engine is built the way it is. Sections 1–4 cover v0.1.0; section 5 covers the v0.2.0 additions (symplectic integrators, eigenvalues, stability); section 6 the v0.3.0 model language, runtime dispatch and NDS Studio; and section 7 the v0.4.0 chaos tools (Lyapunov exponents, Poincaré sections, bifurcation sweeps); section 8 the v0.5.0 trajectory optimisation; section 9 the v0.6.0 model-predictive control; section 10 the v0.7.0 online estimation; and section 11 the v0.8.0 speed-up of typed-in models. Sections 5–11 say where their measured values come from. Every equation, constant and number below is taken from a file in this repository or from a run of its own executables. Where a section of the usual design-rationale template has nothing to map to in this codebase, I say so instead of filling it.
 
 **Scope.** This repository is a header-only C++20 library for integrating $\dot{x} = f(t, x)$, $x \in \mathbb{R}^N$. It has no plant with control inputs, no controller, no observer, no RTL and no fixed-point arithmetic. Those parts of the template are marked *not applicable*.
 
@@ -655,6 +655,31 @@ It gets the true sensor noise, because the user has just typed it in, and a mode
 
 ---
 
+## 11. v0.8.0 additions: faster typed-in models
+
+The plan, with sources and the decisions F1–F9, is `plans/v0.8.0-plan.md`. This section covers its part 1, which removes unused work. Measured values are from `typed_in_speed` (GCC 13.3, `-O3`, cloud container); the README has the tables.
+
+### ADR-51: One self-contained tape per expression group
+Until v0.7 the `let` block was shared: every cost evaluation ran all of it and then the cost's own tape. For the double pendulum that meant six sin/cos calls per evaluation, none of which the cost uses. Now each `let` is compiled into its own piece, and the dynamics, the running cost and the final cost each get a tape made of the pieces they need, directly or through other `let` lines, in the original order. The values cannot change, because the same operations run in the same order. A model with a `let` that nothing uses no longer pays for it.
+
+### ADR-52: Structural zeros of the cost Hessian
+`value_grad_hess` needs one nested-dual sweep per pair of variables, (N+M)(N+M+1)/2 in all. `Model::compile` now walks once through the cost's tape with sets of variables in place of numbers and records which pairs an operation combines nonlinearly (Bell & Kristensen, arXiv:2111.05207, Algorithm 5). Pairs that are never combined have a zero second derivative and are skipped. `abs`, `min` and `max` count as linear, because the dual numbers differentiate the active branch.
+- The pattern may contain entries that happen to be zero, but never misses one that is not. The tests compare it with the full Hessian for 22 cost expressions that cover every kind of operation.
+- **Difference from v0.7.** A full sweep turns 0 · ∞ into NaN where a cost has an infinite derivative, such as `sqrt(x)` at x = 0, and spreads it to other variables' entries. Skipped entries stay 0. The infinite entry itself is unchanged.
+- Sets are 64-bit masks, so a model with more than 64 states, controls and free parameters falls back to all pairs. The solvers stop at 12 states anyway.
+- Finding the pattern raises the compile time from 12.8 to 14.9 µs for `pendulum_adaptive` and from 27.9 to 32.4 µs for the double pendulum (medians of 5000), far below the plan's limit of 100 µs.
+
+### ADR-53: The solver accepts a finished rollout
+The controller simulates two warm starts and keeps the cheaper one; `ilqr` then simulated it once more. It now takes an optional `InitialRollout` with the states and the cost. The caller must have used the same model, cost, step and time, and controls inside the limits; the controller does by construction. Without the argument nothing changes.
+
+### ADR-54: Uninitialised work memory
+`std::array<Dual, 64>` sets all its elements to zero, because `Dual` has default member values. The evaluator did that for the stack and the `let` slots on every call, however few are used. `detail::Slots` is raw aligned storage in which a slot is constructed when it is first written. The compiler emits every instruction that reads a slot after one that wrote it, so nothing uninitialised is read. It accepts only trivially copyable and destructible types.
+
+### ADR-55: Bit-identical results as the acceptance test
+Every change here only removes work, so any difference in the numbers would be a mistake. `typed_in_speed` prints a hash of all states, controls, costs and iteration counts, and the hashes equal those of v0.7. Speed itself is not an automated test, because it would fail at random on a busy machine.
+
+---
+
 ## References
 
 Primary sources checked for this document:
@@ -705,3 +730,7 @@ Added for v0.7 (checked online for the v0.7 plan; see `plans/v0.7.0-plan.md` for
 - J. B. Rawlings, D. Q. Mayne, M. M. Diehl, as above: Eqs. 1.42–1.45, Lemma 1.8, §4.4.2, Table 4.2.
 - L. Ljung, *IEEE Trans. Automatic Control* 24(1), 36–50, 1979. doi:10.1109/TAC.1979.1101943 (summary of the abstract only).
 - C++20 working draft, [rand.dist]. https://timsong-cpp.github.io/cppwp/std20/rand.dist
+
+Added for v0.8 (checked online for the v0.8 plan; see `plans/v0.8.0-plan.md`):
+- B. M. Bell, K. Kristensen, "Computing sparse Jacobians and Hessians using algorithmic differentiation," 2021. arXiv:2111.05207 (§3.1).
+- A. Walther, *ACM Trans. Math. Software* 34(1), 1–15, 2008. doi:10.1145/1322436.1322439 (not read; as described by Bell & Kristensen).

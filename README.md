@@ -2,7 +2,7 @@
 
 A header-only **C++20** library for integrating nonlinear ODEs x' = f(t, x), x ∈ ℝᴺ, written from scratch: no SciPy, SUNDIALS or Boost.Odeint. Small Python scripts plot the CSV output.
 
-**Version 0.7.0** adds **online estimation** (`opt/estimator.hpp`): an extended Kalman filter learns an unknown mass or torque bias from noisy sensors while the controller runs, and MPC plans with the current estimate. With 10 % more mass than it was told, the pendulum is now upright after 6.6 s instead of 11.1 s, as fast as if the mass had been known. It also works on models typed into NDS Studio and `nds_run`. Version 0.6.0 added **model-predictive control** (`opt/mpc.hpp`): iLQR is re-solved from the measured state at every 10 ms control step, warm-started with the previous plan and its feedback gains, with a fixed end time or a moving horizon and a terminal cost from the discrete Riccati equation. A closed-loop simulator runs the controller against a plant that may differ from its model. A pendulum 10 % heavier than the controller's model, on which the v0.5 plan failed, now swings up and stays up when it is given enough time. Version 0.5.0 added **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
+**Version 0.8.0** makes **typed-in models faster** under iLQR and MPC, with bit-identical results: re-planning the typed-in double pendulum takes at most about 4.5 ms instead of 9.5 ms ([benchmark](#benchmark-typed_in_speed-v08)). Version 0.7.0 added **online estimation** (`opt/estimator.hpp`): an extended Kalman filter learns an unknown mass or torque bias from noisy sensors while the controller runs, and MPC plans with the current estimate. With 10 % more mass than it was told, the pendulum is now upright after 6.6 s instead of 11.1 s, as fast as if the mass had been known. It also works on models typed into NDS Studio and `nds_run`. Version 0.6.0 added **model-predictive control** (`opt/mpc.hpp`): iLQR is re-solved from the measured state at every 10 ms control step, warm-started with the previous plan and its feedback gains, with a fixed end time or a moving horizon and a terminal cost from the discrete Riccati equation. A closed-loop simulator runs the controller against a plant that may differ from its model. A pendulum 10 % heavier than the controller's model, on which the v0.5 plan failed, now swings up and stays up when it is given enough time. Version 0.5.0 added **trajectory optimisation** (`trajectory_opt.hpp`): the iterative linear-quadratic regulator (**iLQR**) of Li & Todorov (2004), with the regularisation, improved value update and line search of Tassa, Erez & Todorov (2012) and **box limits on the controls** by the projected-Newton QP of Tassa, Mansard & Todorov (2014). The dynamics are discretised as one RK4 step per interval, and the dual numbers give the exact Jacobians of that discrete map. The benchmark swings up a torque-limited pendulum, a double pendulum and an acrobot, and the feedback gains that iLQR returns are tested on a perturbed plant. Version 0.4.0 added chaos tools: the full **Lyapunov spectrum** by the discrete-QR method of Benettin et al. (1980) (exact Jacobian–vector products from dual numbers), the **Kaplan–Yorke dimension**, **Poincaré sections** located with Hénon's 1982 method (planes, maxima/minima of a state, stroboscopic sampling of forced systems), and **bifurcation diagrams** as deterministic OpenMP sweeps over a parameter. All of it runs on compiled systems, on models typed into NDS Studio (three new tabs) and from `nds_run`. A Duffing period-doubling benchmark checks the sections against the Lyapunov signs. Version 0.3.0 added **NDS Studio**, a desktop GUI where you type in your own ODE system, pick a solver and see the trajectory, phase portrait, step sizes and equilibrium stability. Behind it is a small model language (parser plus a compiled tape that also gives exact Jacobians), a runtime-dimension dispatcher for 1 to 12 states, and a command-line runner, `nds_run`. Version 0.2.0 added symplectic integrators (Velocity Verlet, Forest–Ruth 4, implicit midpoint, Gauss–Legendre 4), an eigenvalue solver, equilibrium and stability analysis, and an energy-drift benchmark on the Kepler problem, the pendulum and the double pendulum. Version 0.1.0 brought forward-mode automatic differentiation, RK4, Dormand–Prince 5(4), the implicit θ-method, and a Lorenz / stiff Van der Pol benchmark.
 
 For why the solvers, tolerances and step controllers are built this way, see the [design rationale](docs/DESIGN_RATIONALE.md).
 
@@ -366,6 +366,8 @@ nds_run --preset pendulum_adaptive --mpc --plant m=1.1 --plant d=0.2 --noise th=
 ```
 Other iLQR flags: `--dt H`, `--max-iter N` (default 1000), `--no-limits`, `--random-init SEED` (initial controls uniform within the limits). `--check` also lists the controls, costs and horizon.
 
+After an MPC run, `nds_run` prints how many control steps computed for longer than dt (v0.8). The simulation itself still assumes zero computation time.
+
 MPC flags: `--plant NAME=VALUE` and `--kick T:STATE=DELTA` (both repeatable), `--mpc-iters N` (iLQR iterations per solve, default 1), `--replan N` (steps between solves, default 1) and `--shrinking`; `--horizon`, `--dt`, `--no-limits` and `--max-iter` (first solve) work as for `--ilqr`. The run ends at `--t1` (20 s for `pendulum_mpc`), or at the end of the horizon with `--shrinking`. If the plant's own control limits differ, its actuators saturate at those. The CSV has the plan cost, iterations, solve time and a fallback flag for every step.
 
 Estimation flags, with `--mpc`:
@@ -391,11 +393,13 @@ All 100 runs end upright. The first two rows and the fourth agree with R3 of the
 
 MSVC 19.44 on an i7-12700H gives the same values for the first two rows (20 seeds each). In the run with seed 1, filter and recompilation take 0.026 ms per step there, against 1.5 ms for the solve (medians).
 
-With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves are slower: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
+With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves were slower in v0.6: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
 
 MSVC 19.44 on an i7-12700H gives the same times to upright with the heavier plant (11.10 s) and after the kick (0.15 s). Solve times there: median 1.6 to 1.7 ms and at most 4.8 ms in three runs with 10 % more mass, and a median of 5.3 ms, 99th percentile of 17.8 ms and maximum of 23.5 ms for the double pendulum.
 
-Typed-in models are slower than compiled ones because every f, cost and Jacobian evaluation interprets the tape. With GCC 13.3 on this container (3 runs each of `nds_run --ilqr`, against `swing_up`): the pendulum (P2) takes 58–75 ms against 12.7 ms compiled, and the double pendulum (D1) 1.88–1.90 s against 230 ms. Iterations and costs are the same (67 and 8.70265e-05; 341 and 0.0143748).
+The figures in the last two paragraphs are from v0.6; for current ones see [`typed_in_speed`](#benchmark-typed_in_speed-v08).
+
+Typed-in models are slower than compiled ones because every f, cost and Jacobian evaluation interprets the tape. In v0.5, with GCC 13.3 on this container (3 runs each of `nds_run --ilqr`, against `swing_up`): the pendulum (P2) takes 58–75 ms against 12.7 ms compiled, and the double pendulum (D1) 1.88–1.90 s against 230 ms. Iterations and costs are the same (67 and 8.70265e-05; 341 and 0.0143748).
 Other run flags: `--init NAME=VALUE` overrides an initial value, and `--stride K` writes only every K-th row to the CSV.
 
 Other chaos flags: `--lyapunov max`, `--tau` (time between re-orthonormalizations), `--minima VAR`, `--t-max`, and `--follow`, which starts each sweep value from the previous value's final state instead of restarting (not deterministic across thread counts, so it runs serially).
@@ -987,6 +991,47 @@ For A the error agrees with d/(|K₁| − mgl) = d/(19.40 − 9.8), i.e. 0.0208 
 
 `python python/plot_v070.py out` draws the figures.
 
+## Benchmark: `typed_in_speed` (v0.8)
+
+`./typed_in_speed` (about 1 min with GCC 13.3) measures how long typed-in models take under MPC and iLQR, beside compiled models with the same cost. Each case runs 5 times, one after another. A figure below is the median over the runs at each re-solve, then the median, 99th percentile and maximum over the re-solves of one simulation.
+
+v0.8 removes work whose result was never used:
+
+- Dynamics, running cost and final cost each evaluate only the `let` lines they need. Before, every cost evaluation also ran the dynamics' helpers.
+- Second derivatives of the cost that are always zero are found when the model is compiled, and skipped. For the double pendulum 2 of 21 entries remain.
+- The solver starts from the warm-start rollout the controller has already done, instead of repeating it.
+- The evaluator's work memory is no longer cleared before every evaluation.
+
+**GCC 13.3, cloud container** (3 runs per case; v0.7 is the same benchmark file built against the v0.7.0 headers):
+
+| typed-in case | v0.7: median / 99 % / max | **v0.8** | compiled, v0.8 |
+|---|---|---|---|
+| S1 double pendulum, shrinking 5 s | 4.08 / 9.47 / 9.69 ms | **1.73 / 4.36 / 4.46 ms** | 0.49 / 1.19 / 1.23 ms |
+| S2 `pendulum_mpc`, nominal | 1.42 / 3.14 / 4.37 ms | **0.65 / 1.73 / 1.75 ms** | |
+| S2 `pendulum_mpc`, mass +10 % | 1.32 / 1.49 / 2.49 ms | **0.70 / 0.84 / 1.71 ms** | 0.21 / 0.28 / 0.62 ms |
+| S3 `pendulum_adaptive`, with filter and recompilation | 1.62 / 2.44 / 2.62 ms | **0.91 / 0.94 / 1.03 ms** | |
+| S4 double pendulum, cost uses the `let` a12 | 6.19 / 15.97 / 17.42 ms | **1.85 / 4.33 / 4.73 ms** | |
+| S5 whole iLQR optimisation, pendulum | 84 ms | **46 ms** | 16 ms |
+| S5 whole iLQR optimisation, double pendulum | 3231 ms | **1240 ms** | 343 ms |
+
+**The results are bit-identical.** The benchmark prints a hash over the bits of all states, controls, costs and iteration counts, and v0.7 and v0.8 give the same one in every case. The one intended difference is a cost with an infinite derivative, such as `sqrt(x)` at 0, which no longer puts NaN into the entries of other variables.
+
+What each change contributes to S1 (5 runs, changes added one after another):
+
+| | median | 99 % | max |
+|---|---|---|---|
+| v0.7 | 4.09 ms | 9.37 ms | 9.48 ms |
+| + separate `let` lines | 2.70 ms | 6.70 ms | 6.78 ms |
+| + skipped zero entries | 2.20 ms | 5.62 ms | 5.74 ms |
+| + reused rollout | 2.02 ms | 5.14 ms | 5.26 ms |
+| + memory not cleared | 1.73 ms | 4.37 ms | 4.44 ms |
+
+About 70 % of what remains in S1 is computing derivatives (1.32 of 1.89 ms per re-solve on average).
+
+**MSVC 19.44 on an i7-12700H:** not measured yet.
+
+These are measured times, not a real-time guarantee: single runs on the shared container had isolated re-solves up to twice as long.
+
 ## Demo: `stability_demo` (v0.2)
 
 `./stability_demo out` prints each equilibrium, its eigenvalues and its type, and writes `out/stability.csv`:
@@ -1014,7 +1059,7 @@ include/nds/   autodiff.hpp integrators.hpp symplectic.hpp linalg.hpp eigen.hpp 
                opt/{discretize.hpp, cost.hpp, box_qp.hpp, ilqr.hpp, dare.hpp, mpc.hpp, closed_loop.hpp, estimator.hpp}
                expr/{parser.hpp, model.hpp, presets.hpp}
 examples/      lorenz_and_vanderpol.cpp energy_drift.cpp stability_demo.cpp duffing_chaos.cpp swing_up.cpp
-               mpc_swing_up.cpp mpc_adaptive.cpp
+               mpc_swing_up.cpp mpc_adaptive.cpp typed_in_speed.cpp
 apps/          nds_run/main.cpp  studio/{main.cpp, studio.hpp, studio.cpp, smoke_test.cpp}
 tests/         test_autodiff.cpp test_convergence.cpp test_stiff.cpp
                test_symplectic.cpp test_eigen.cpp test_stability.cpp test_expr.cpp
@@ -1064,6 +1109,8 @@ cmake/         CompilerWarnings.cmake
 - L. Ljung, "Asymptotic behavior of the extended Kalman filter as a parameter estimator for linear systems," *IEEE Trans. Automatic Control* 24(1), 36–50, 1979. doi:10.1109/TAC.1979.1101943 (summary of the abstract only)
 - B. D. O. Anderson, "Adaptive systems, lack of persistency of excitation and bursting phenomena," *Automatica* 21(3), 247–258, 1985. doi:10.1016/0005-1098(85)90058-5 (summary of the abstract only)
 - K. Reif, S. Günther, E. Yaz, R. Unbehauen, "Stochastic stability of the discrete-time extended Kalman filter," *IEEE Trans. Automatic Control* 44(4), 714–728, 1999. doi:10.1109/9.754809 (not read; as described by Rawlings, Mayne & Diehl)
+- B. M. Bell, K. Kristensen, "Computing sparse Jacobians and Hessians using algorithmic differentiation," 2021. arXiv:2111.05207 (Algorithm 5 read)
+- A. Walther, "Computing sparse Hessians with automatic differentiation," *ACM Trans. Math. Software* 34(1), 1–15, 2008. doi:10.1145/1322436.1322439 (not read; as described by Bell & Kristensen)
 
 ## License
 MIT. See `LICENSE`.

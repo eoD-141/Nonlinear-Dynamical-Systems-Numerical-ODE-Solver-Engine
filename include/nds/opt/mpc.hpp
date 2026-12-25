@@ -65,6 +65,10 @@ struct MpcStepInfo {
     double warm_cost = 0.0;             ///< cost of its warm start
     double mu = 0.0;                    ///< regularisation carried to the next solve
     double solve_ms = 0.0;              ///< wall time of warm start + solve
+    double warm_ms = 0.0;               ///< of which: the warm-start rollouts (v0.8)
+    double derivs_ms = 0.0;             ///< of which: derivatives, over all iterations
+    double backward_ms = 0.0;           ///< of which: backward passes
+    double search_ms = 0.0;             ///< of which: line searches
     std::string stop_reason;
 };
 
@@ -162,10 +166,13 @@ private:
         return limits_.clamp(u);
     }
 
-    /// Roll out the old plan, shifted by `shift` steps, from (t, x); returns its cost.
+    /// Roll out the old plan, shifted by `shift` steps, from (t, x); returns its cost and, in xs, the
+    /// states. The controls are inside the limits, so the solver can start from this rollout.
     double warm_rollout(double t, const State<N>& x0, std::size_t shift, std::size_t K, bool feedback,
-                        std::vector<Control>& u) const {
+                        std::vector<Control>& u, std::vector<State<N>>& xs) const {
         u.resize(K);
+        xs.resize(K + 1);
+        xs[0] = x0;
         State<N> x = x0;
         double J = 0.0;
         for (std::size_t i = 0; i < K; ++i) {
@@ -176,6 +183,7 @@ private:
             else u[i] = plan_.u.back();
             J += cost_.running(i, ti, x, u[i]);
             x = zoh_step<N, M>(opt_.ilqr.discretization, f_, ti, x, u[i], h_);
+            xs[i + 1] = x;
             if (!detail::all_finite(x)) return std::numeric_limits<double>::infinity();
         }
         J += cost_.terminal(x);
@@ -184,12 +192,17 @@ private:
 
     /// Solve from the initial controls u; true if the result is a usable plan.
     bool solve(double t, const State<N>& x, std::vector<Control> u, std::size_t iters, bool keep_old_gains,
-               std::size_t shift) {
+               std::size_t shift, std::optional<InitialRollout<N>> initial = std::nullopt) {
         IlqrOptions o = opt_.ilqr;
         o.max_iter = iters;
         o.mu_init = mu_;
         o.delta_init = delta_;
-        IlqrResult<N, M> r = ilqr<N, M>(f_, cost_, x, std::move(u), h_, limits_, o, t);
+        IlqrResult<N, M> r = ilqr<N, M>(f_, cost_, x, std::move(u), h_, limits_, o, t, std::move(initial));
+        for (const auto& it : r.history) {
+            info_.derivs_ms += it.derivs_ms;
+            info_.backward_ms += it.backward_ms;
+            info_.search_ms += it.search_ms;
+        }
         info_.iterations = r.iterations;
         info_.stop_reason = r.stop_reason;
         info_.warm_cost = r.initial_cost;
@@ -250,14 +263,18 @@ private:
         const std::size_t K = remaining(), shift = since_plan_;
         set_horizon_end(t, K);
         std::vector<Control> plain, with_gains;
-        const double j_plain = warm_rollout(t, x, shift, K, false, plain);
-        const double j_gains = opt_.warm_start_gains ? warm_rollout(t, x, shift, K, true, with_gains)
+        std::vector<State<N>> x_plain, x_gains;
+        const double j_plain = warm_rollout(t, x, shift, K, false, plain, x_plain);
+        const double j_gains = opt_.warm_start_gains ? warm_rollout(t, x, shift, K, true, with_gains, x_gains)
                                                      : std::numeric_limits<double>::infinity();
+        info_.warm_ms = ms_since(start);
         bool ok = std::isfinite(std::min(j_plain, j_gains));
         if (ok) {
             const bool gains = j_gains <= j_plain;
             info_.warm_from_gains = gains;
-            ok = solve(t, x, gains ? std::move(with_gains) : std::move(plain), opt_.iters_per_step, true, shift);
+            InitialRollout<N> first{gains ? std::move(x_gains) : std::move(x_plain), gains ? j_gains : j_plain};
+            ok = solve(t, x, gains ? std::move(with_gains) : std::move(plain), opt_.iters_per_step, true, shift,
+                       std::move(first));
         }
         info_.solve_ms = ms_since(start);
         return ok ? planned(0, x) : fallback_control(x);

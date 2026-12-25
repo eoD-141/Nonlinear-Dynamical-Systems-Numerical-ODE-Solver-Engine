@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "../autodiff.hpp"
@@ -96,7 +97,33 @@ T pow_int(T x, long n) {
     }
     return r;
 }
+/// Fixed-size work memory that is not cleared (v0.8). std::array<Dual, n> would set all n slots to
+/// zero before every evaluation, however few are used. A slot must be put() before it is read.
+template <class T, std::size_t Size>
+class Slots {
+    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
+
+public:
+    Slots() {}   // NOLINT: raw_ is left uninitialised on purpose
+    void put(std::size_t i, const T& v) { std::construct_at(data() + i, v); }
+    T& operator[](std::size_t i) { return data()[i]; }
+
+private:
+    T* data() { return reinterpret_cast<T*>(raw_); }
+    alignas(T) std::byte raw_[Size * sizeof(T)];
+};
 } // namespace detail
+
+/// Which second derivatives of a cost can be non-zero (v0.8). Variables are the states, then the
+/// controls. An entry may be reported although it is zero, but never the reverse.
+struct HessianPattern {
+    std::uint64_t vars = 0;                 ///< bit i: the cost depends on variable i
+    std::array<std::uint64_t, 64> rows{};   ///< bit j of rows[i]: d2/dz_i dz_j can be non-zero
+    bool dense = false;                     ///< more than 64 variables: nothing is known
+
+    bool gradient(std::size_t i) const { return dense || ((vars >> i) & 1U) != 0; }
+    bool hessian(std::size_t i, std::size_t j) const { return dense || ((rows[i] >> j) & 1U) != 0; }
+};
 
 /// A compiled model. Immutable after compile(); safe to evaluate from several threads.
 class Model {
@@ -152,19 +179,14 @@ public:
 
     /// dx = f(t, x, u). u points to num_controls() values (nullptr = all zero).
     template <class T>
-    void eval(double t, const T* x, const T* u, T* dx) const {
-        std::array<T, kMaxLets> lets;
-        exec(tape_, 0, tape_.size(), t, x, u, lets, dx);
-    }
+    void eval(double t, const T* x, const T* u, T* dx) const { exec(tape_, t, x, u, dx); }
 
     /// Running cost l(t, x, u) (0 when the model has none).
     template <class T>
     T eval_running_cost(double t, const T* x, const T* u) const {
         if (running_tape_.empty()) return T(0.0);
-        std::array<T, kMaxLets> lets;
         T out[1] = {T(0.0)};
-        exec(tape_, 0, let_end_, t, x, u, lets, out);
-        exec(running_tape_, 0, running_tape_.size(), t, x, u, lets, out);
+        exec(running_tape_, t, x, u, out);
         return out[0];
     }
 
@@ -172,28 +194,30 @@ public:
     template <class T>
     T eval_final_cost(double t, const T* x) const {
         if (final_tape_.empty()) return T(0.0);
-        std::array<T, kMaxLets> lets;
         T out[1] = {T(0.0)};
-        const T* u = nullptr;
-        exec(tape_, 0, let_end_, t, x, u, lets, out);
-        exec(final_tape_, 0, final_tape_.size(), t, x, u, lets, out);
+        exec(final_tape_, t, x, static_cast<const T*>(nullptr), out);
         return out[0];
     }
 
+    /// Structure of the costs' derivatives (v0.8), so that solvers can skip entries that are always 0.
+    const HessianPattern& running_cost_pattern() const noexcept { return running_pattern_; }
+    const HessianPattern& final_cost_pattern() const noexcept { return final_pattern_; }
+    std::size_t running_tape_size() const noexcept { return running_tape_.size(); }
+    std::size_t final_tape_size() const noexcept { return final_tape_.size(); }
+
 private:
     template <class T>
-    static void exec(const std::vector<Instr>& tape, std::size_t begin, std::size_t end, double t, const T* x,
-                     const T* u, std::array<T, kMaxLets>& lets, T* dx) {
-        std::array<T, kMaxStack> st;
+    static void exec(const std::vector<Instr>& tape, double t, const T* x, const T* u, T* dx) {
+        detail::Slots<T, kMaxLets> lets;
+        detail::Slots<T, kMaxStack> st;
         std::size_t sp = 0;
-        for (std::size_t ip = begin; ip < end; ++ip) {
-            const Instr& in = tape[ip];
+        for (const Instr& in : tape) {
             switch (in.op) {
-                case Op::Const: st[sp++] = T(in.c); break;
-                case Op::State: st[sp++] = x[in.idx]; break;
-                case Op::Control: st[sp++] = u ? u[in.idx] : T(0.0); break;
-                case Op::Time: st[sp++] = T(t); break;
-                case Op::Let: st[sp++] = lets[in.idx]; break;
+                case Op::Const: st.put(sp++, T(in.c)); break;
+                case Op::State: st.put(sp++, x[in.idx]); break;
+                case Op::Control: st.put(sp++, u ? u[in.idx] : T(0.0)); break;
+                case Op::Time: st.put(sp++, T(t)); break;
+                case Op::Let: st.put(sp++, lets[in.idx]); break;
                 case Op::Neg: st[sp - 1] = -st[sp - 1]; break;
                 case Op::Add: --sp; st[sp - 1] = st[sp - 1] + st[sp]; break;
                 case Op::Sub: --sp; st[sp - 1] = st[sp - 1] - st[sp]; break;
@@ -204,7 +228,7 @@ private:
                 case Op::Pow: --sp; st[sp - 1] = detail::fn2(Fn::Pow, st[sp - 1], st[sp]); break;
                 case Op::Fn1: st[sp - 1] = detail::fn1(in.fn, st[sp - 1]); break;
                 case Op::Fn2: --sp; st[sp - 1] = detail::fn2(in.fn, st[sp - 1], st[sp]); break;
-                case Op::StoreLet: lets[in.idx] = st[--sp]; break;
+                case Op::StoreLet: lets.put(in.idx, st[--sp]); break;
                 case Op::StoreOut: dx[in.idx] = st[--sp]; break;
             }
         }
@@ -317,13 +341,17 @@ private:
         // lets: in order; may use states, controls, t, params, earlier lets
         std::vector<std::set<std::size_t>> let_deps;
         std::vector<bool> let_time;
+        std::vector<std::vector<Instr>> let_code;             // one piece of tape per let
+        std::vector<std::vector<bool>> let_needs;             // the lets it uses, directly or not
         for (const auto& a : p.lets) {
             if (let_deps.size() >= kMaxLets) { err(a.pos, "too many 'let' definitions (limit " + std::to_string(kMaxLets) + ")"); break; }
             std::set<std::size_t> d;
             bool tm = false;
             const std::size_t before = errs.size();
             check_names(p, a.expr, sym, errs, d, tm, let_deps, let_time);
+            std::vector<bool> needs(let_deps.size(), false);
             if (errs.size() == before) {
+                mark_lets(p, a.expr, sym, let_needs, needs);
                 std::size_t depth = 0, maxd = 0;
                 emit(p, a.expr, sym, depth, maxd);
                 if (maxd > kMaxStack) err(a.pos, "expression too complex (stack depth)");
@@ -333,12 +361,24 @@ private:
             let_deps.push_back(d);
             let_time.push_back(tm);
             let_ctrl_.push_back(uses_control(p, a.expr, sym));
+            let_code.push_back(std::move(tape_));
+            tape_.clear();
+            let_needs.push_back(std::move(needs));
             declare(a.name, a.pos, {Sym::Let, li}, "let name");
         }
-        let_end_ = tape_.size();
+        // Every tape starts with the lets it needs and no others (v0.8), so a cost does not
+        // evaluate the dynamics' helpers or the reverse.
+        auto with_lets = [&](const std::vector<bool>& used, const std::vector<Instr>& body) {
+            std::vector<Instr> out;
+            for (std::size_t i = 0; i < used.size(); ++i)
+                if (used[i]) out.insert(out.end(), let_code[i].begin(), let_code[i].end());
+            out.insert(out.end(), body.begin(), body.end());
+            return out;
+        };
 
         // equations
         deps_.resize(states_.size());
+        std::vector<bool> f_lets(let_code.size(), false);
         for (std::size_t i = 0; i < p.equations.size() && i < states_.size(); ++i) {
             const auto& e = p.equations[i];
             bool tm = false;
@@ -348,14 +388,17 @@ private:
             if (errs.size() == before) {
                 std::size_t depth = 0, maxd = 0;
                 emit(p, e.expr, sym, depth, maxd);
+                mark_lets(p, e.expr, sym, let_needs, f_lets);
                 if (maxd > kMaxStack) err(e.pos, "expression too complex (stack depth)");
                 tape_.push_back({Op::StoreOut, Fn::Sin, static_cast<std::uint32_t>(i), 0.0});
             }
         }
 
+        tape_ = with_lets(f_lets, tape_);
+
         for (const auto& e : p.equations) uses_controls_ = uses_controls_ || uses_control(p, e.expr, sym);
 
-        // costs (v0.5): separate tapes, run after the let block of the main tape
+        // costs (v0.5): separate tapes
         auto compile_cost = [&](const CostDecl& c, std::vector<Instr>& into, bool allow_u, const char* what) {
             if (c.expr < 0) return;
             std::set<std::size_t> d;
@@ -373,9 +416,14 @@ private:
             if (maxd > kMaxStack) err(c.pos, "expression too complex (stack depth)");
             tape_.push_back({Op::StoreOut, Fn::Sin, 0, 0.0});
             std::swap(tape_, into);
+            std::vector<bool> used(let_code.size(), false);
+            mark_lets(p, c.expr, sym, let_needs, used);
+            into = with_lets(used, into);
         };
         compile_cost(p.cost_running, running_tape_, true, "running cost");
         compile_cost(p.cost_final, final_tape_, false, "final cost");
+        running_pattern_ = hessian_pattern(running_tape_);
+        final_pattern_ = hessian_pattern(final_tape_);
         if ((p.cost_running.expr >= 0 || p.cost_final.expr >= 0) && controls_.empty())
             warnings_.push_back({p.cost_running.expr >= 0 ? p.cost_running.pos : p.cost_final.pos,
                                  "a cost is given but the model has no control", true});
@@ -444,6 +492,74 @@ private:
             return it->second.kind == Sym::Let && it->second.idx < let_ctrl_.size() && let_ctrl_[it->second.idx];
         }
         return (n.a >= 0 && uses_control(p, n.a, sym)) || (n.b >= 0 && uses_control(p, n.b, sym));
+    }
+
+    /// Mark the lets an expression uses, with the ones those use.
+    static void mark_lets(const Program& p, int id, const std::map<std::string, Resolved>& sym,
+                          const std::vector<std::vector<bool>>& let_needs, std::vector<bool>& used) {
+        const Node& n = p.nodes[static_cast<std::size_t>(id)];
+        if (n.kind == Node::Var) {
+            const Resolved& r = sym.at(n.name);
+            if (r.kind != Sym::Let) return;
+            used[r.idx] = true;
+            for (std::size_t i = 0; i < let_needs[r.idx].size(); ++i)
+                if (let_needs[r.idx][i]) used[i] = true;
+            return;
+        }
+        if (n.a >= 0) mark_lets(p, n.a, sym, let_needs, used);
+        if (n.b >= 0) mark_lets(p, n.b, sym, let_needs, used);
+    }
+
+    /// Walk through a cost tape with sets of variables instead of values and collect the pairs that
+    /// an operation combines nonlinearly: the forward Hessian sparsity of Bell & Kristensen,
+    /// arXiv:2111.05207, Algorithm 5 (after Walther, ACM TOMS 34(1), 2008).
+    HessianPattern hessian_pattern(const std::vector<Instr>& tape) const {
+        HessianPattern h;
+        if (states_.size() + controls_.size() + free_.size() > 64) { h.dense = true; return h; }
+        using Set = std::uint64_t;
+        std::array<Set, kMaxLets> lets{};
+        std::array<Set, kMaxStack> st{};
+        std::size_t sp = 0;
+        auto combine = [&](Set a, Set b) {   // every variable of a with every variable of b
+            for (std::size_t i = 0; i < 64; ++i) {
+                if ((a >> i) & 1U) h.rows[i] |= b;
+                if ((b >> i) & 1U) h.rows[i] |= a;
+            }
+        };
+        for (const Instr& in : tape) {
+            switch (in.op) {
+                case Op::Const: case Op::Time: st[sp++] = 0; break;
+                case Op::State: st[sp++] = Set{1} << in.idx; break;
+                case Op::Control: st[sp++] = Set{1} << (states_.size() + in.idx); break;
+                case Op::Let: st[sp++] = lets[in.idx]; break;
+                case Op::Neg: break;
+                case Op::Add: case Op::Sub: --sp; st[sp - 1] |= st[sp]; break;
+                case Op::Mul: --sp; combine(st[sp - 1], st[sp]); st[sp - 1] |= st[sp]; break;
+                case Op::Div:
+                    --sp;
+                    combine(st[sp - 1], st[sp]);
+                    combine(st[sp], st[sp]);
+                    st[sp - 1] |= st[sp];
+                    break;
+                case Op::PowInt:
+                    if (in.idx == 0) st[sp - 1] = 0;
+                    else if (in.idx != 1) combine(st[sp - 1], st[sp - 1]);
+                    break;
+                case Op::PowConst: combine(st[sp - 1], st[sp - 1]); break;
+                case Op::Fn1:
+                    if (in.fn == Fn::Sign) st[sp - 1] = 0;                               // derivative 0
+                    else if (in.fn != Fn::Abs) combine(st[sp - 1], st[sp - 1]);          // abs: linear on each side
+                    break;
+                case Op::Pow: case Op::Fn2:
+                    --sp;
+                    st[sp - 1] |= st[sp];
+                    if (in.op == Op::Pow || (in.fn != Fn::Min && in.fn != Fn::Max)) combine(st[sp - 1], st[sp - 1]);
+                    break;
+                case Op::StoreLet: lets[in.idx] = st[--sp]; break;
+                case Op::StoreOut: h.vars |= st[--sp]; break;
+            }
+        }
+        return h;
     }
 
     /// Is the subtree constant (numbers, params, pi only)?
@@ -589,8 +705,8 @@ private:
     std::vector<std::string> controls_;
     std::vector<double> u_lo_, u_hi_;
     std::vector<bool> let_ctrl_;
-    std::size_t let_end_ = 0;                 ///< tape_[0, let_end_) computes the lets
     std::vector<Instr> running_tape_, final_tape_;
+    HessianPattern running_pattern_, final_pattern_;   ///< v0.8
     bool uses_controls_ = false;
     bool has_horizon_ = false;
     double horizon_T_ = 5.0, horizon_dt_ = 0.01;

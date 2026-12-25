@@ -347,6 +347,12 @@ int run_mpc_mode(const nds::expr::Model& model, const std::string& src, std::map
         std::printf("; solve time median %.3f, 99%% %.3f, max %.3f ms", ms[ms.size() / 2],
                     ms[std::min(ms.size() - 1, ms.size() * 99 / 100)], ms.back());
     std::printf("\n");
+    if (!ms.empty()) {
+        // with an estimator, its time counts too
+        std::size_t late = 0;
+        for (std::size_t k = 1; k < r.steps.size(); ++k) late += r.steps[k].solve_ms + r.steps[k].estimate_ms > 1000.0 * r.h ? 1U : 0U;
+        std::printf("steps that computed for longer than dt = %g ms: %zu\n", 1000.0 * r.h, late);
+    }
     if (model.has_running_cost()) std::printf("running cost along the motion %.10g\n", r.running_cost);
     const std::size_t np = r.estimated.size();
     if (!r.nis.empty()) {
