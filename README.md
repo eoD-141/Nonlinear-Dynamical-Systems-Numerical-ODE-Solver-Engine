@@ -389,6 +389,8 @@ A torque bias needs no new syntax: `param d = 0`, `u + d` in the equation and `(
 
 All 100 runs end upright. The first two rows and the fourth agree with R3 of the [compiled benchmark](#benchmark-mpc_adaptive-v07) (8.36, 6.67 and 6.46 s). Filter update and recompilation of the model take about 0.03 ms per step together, against 1.4 to 1.6 ms for the solve.
 
+MSVC 19.44 on an i7-12700H gives the same values for the first two rows (20 seeds each). In the run with seed 1, filter and recompilation take 0.026 ms per step there, against 1.5 ms for the solve (medians).
+
 With `pendulum_mpc` the typed-in controller gets upright at the same times as the compiled benchmark: 6.20 s, 11.10 s with 10 % more mass, and 0.15 s after a 0.3 rad/s kick. Its solves are slower: median 0.98 to 1.44 ms and at most 2.9 ms in three runs with 10 % more mass (GCC 13.3 on this container; compiled: 0.19 and 0.51 ms), against a control step of 10 ms. The typed-in double pendulum with a shrinking 5 s horizon had a median of 4.8 ms and a maximum of 11.2 ms, so on this container it would miss some 10 ms deadlines.
 
 MSVC 19.44 on an i7-12700H gives the same times to upright with the heavier plant (11.10 s) and after the kick (0.15 s). Solve times there: median 1.6 to 1.7 ms and at most 4.8 ms in three runs with 10 % more mass, and a median of 5.3 ms, 99th percentile of 17.8 ms and maximum of 23.5 ms for the double pendulum.
