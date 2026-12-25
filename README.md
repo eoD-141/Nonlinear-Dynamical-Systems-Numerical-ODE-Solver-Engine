@@ -943,6 +943,8 @@ For A the error agrees with d/(|K₁| − mgl) = d/(19.40 − 9.8), i.e. 0.0208 
 - **Cost.** One filter update takes 0.2 µs, and recomputing the Riccati equation and LQR law 18 µs (GCC 13.3, one run), against a control step of 10 ms.
 - Computation time is still not simulated.
 
+**MSVC 19.44 on an i7-12700H** (`/O2 /fp:precise`, single run, 149 s) gives the same number of upright runs and the same median, minimum and maximum time to upright in all 78 rows of `adaptive_summary.csv`. There a filter update takes 0.44 µs, and the Riccati equation with the LQR law 24 µs.
+
 `python python/plot_v070.py out` draws the figures.
 
 ## Demo: `stability_demo` (v0.2)
